@@ -13,26 +13,47 @@ import (
 const (
 	postalBusName = "com.lomiri.Postal"
 	postalIface   = "com.lomiri.Postal"
+	pushBusName   = "com.lomiri.PushNotifications"
+	pushIface     = "com.lomiri.PushNotifications"
 	appHookName   = "whatsut"
 )
 
 // LomiriNotifier sends native Ubuntu Touch notifications (popup banner, notification drawer card,
 // sound, vibration, and launcher icon unread badge counter) via com.lomiri.Postal.
 type LomiriNotifier struct {
-	pkgName    string
-	shortAppID string
-	objectPath dbus.ObjectPath
-	actionURI  string
+	pkgName        string
+	shortAppID     string
+	objectPath     dbus.ObjectPath
+	pushObjectPath dbus.ObjectPath
+	actionURI      string
 }
 
 func NewLomiriNotifier(pkgName string) *LomiriNotifier {
 	escaped := escapeForDBusPath(pkgName)
 	return &LomiriNotifier{
-		pkgName:    pkgName,
-		shortAppID: fmt.Sprintf("%s_%s", pkgName, appHookName),
-		objectPath: dbus.ObjectPath("/com/lomiri/Postal/" + escaped),
-		actionURI:  fmt.Sprintf("appid://%s/%s/current-user-version", pkgName, appHookName),
+		pkgName:        pkgName,
+		shortAppID:     fmt.Sprintf("%s_%s", pkgName, appHookName),
+		objectPath:     dbus.ObjectPath("/com/lomiri/Postal/" + escaped),
+		pushObjectPath: dbus.ObjectPath("/com/lomiri/PushNotifications/" + escaped),
+		actionURI:      fmt.Sprintf("appid://%s/%s/current-user-version", pkgName, appHookName),
 	}
+}
+
+// Register registers WhatsUT with lomiri-push-service so it appears in System Settings -> Notifications.
+func (n *LomiriNotifier) Register() {
+	conn, err := dbus.SessionBus()
+	if err != nil {
+		log.Printf("[notify] cannot register PushNotifications (no session bus): %v", err)
+		return
+	}
+	obj := conn.Object(pushBusName, n.pushObjectPath)
+	var token string
+	err = obj.Call(pushIface+".Register", 0, n.shortAppID).Store(&token)
+	if err != nil {
+		log.Printf("[notify] com.lomiri.PushNotifications.Register (%s) returned: %v", n.pushObjectPath, err)
+		return
+	}
+	log.Printf("[notify] registered with com.lomiri.PushNotifications (app=%s, token_len=%d)", n.shortAppID, len(token))
 }
 
 // escapeForDBusPath matches Ubuntu Touch's @{APP_PKGNAME_DBUS} escaping (. -> _2e, - -> _2d, _ -> _5f).

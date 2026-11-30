@@ -342,7 +342,7 @@ Page {
                         property bool copiedCmd: false
                         text: copiedCmd ? i18n.tr("Skopiowano komendę usługi w tle ✓") : i18n.tr("Kopiuj komendę usługi w tle (opcjonalnie)")
                         onClicked: {
-                            var cmd = "APP_DIR=$(click info whatsut.stanislawtlolka.whatsut | sed -n 's/.*\"_directory\": \"\\([^\"]*\\)\".*/\\1/p'); mkdir -p ~/.config/systemd/user && printf '[Unit]\\nDescription=WhatsUT Background Daemon\\nAfter=network.target\\n\\n[Service]\\nExecStart=%s/bin/whatsut-daemon\\nRestart=always\\nRestartSec=3\\n\\n[Install]\\nWantedBy=default.target\\n' \"$(dirname \"$APP_DIR\")/current\" > ~/.config/systemd/user/whatsut-daemon.service && systemctl --user daemon-reload && systemctl --user enable --now whatsut-daemon.service"
+                            var cmd = "APP_DIR=$(readlink -f $(click info whatsut.stanislawtlolka.whatsut | sed -n 's/.*\"_directory\": \"\\([^\"]*\\)\".*/\\1/p')); mkdir -p ~/.config/systemd/user && printf '[Unit]\\nDescription=WhatsUT Background Daemon\\nAfter=network.target\\n\\n[Service]\\nExecStart=%s/bin/whatsut-daemon\\nRestart=always\\nRestartSec=3\\n\\n[Install]\\nWantedBy=default.target\\n' \"$(dirname \"$APP_DIR\")/current\" > ~/.config/systemd/user/whatsut-daemon.service && systemctl --user daemon-reload && systemctl --user enable --now whatsut-daemon.service"
                             WhatsutBridge.copyToClipboard(cmd)
                             copiedCmd = true
                         }

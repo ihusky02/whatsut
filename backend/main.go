@@ -127,7 +127,8 @@ func main() {
 		log.Fatalf("[whatsut-daemon] failed to start IPC server: %v", err)
 	}
 
-	// Sync initial launcher icon unread badge on daemon startup
+	// Register with Lomiri PushNotifications (adds app to System Settings -> Notifications) and sync badge
+	go notifier.Register()
 	notifier.UpdateBadge(waClient.TotalUnreadCount())
 
 	waClient.Start()
