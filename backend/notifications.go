@@ -83,6 +83,9 @@ func (n *LomiriNotifier) NotifyMessage(title, body, chatJID string, unreadTotal 
 	}
 
 	payload := map[string]interface{}{
+		"message": map[string]string{
+			"chat_jid": chatJID,
+		},
 		"notification": map[string]interface{}{
 			"tag": chatJID,
 			"card": map[string]interface{}{
@@ -146,9 +149,9 @@ func (n *LomiriNotifier) ClearChatNotification(chatJID string, unreadTotal int) 
 	}
 	obj := conn.Object(postalBusName, n.objectPath)
 	if chatJID != "" {
-		// Lomiri Postal accepts ClearPersistent(appId, tag) or ClearPersistentList(appId, []tags)
-		if call := obj.Call(postalIface+".ClearPersistent", 0, n.shortAppID, chatJID); call.Err != nil {
-			_ = obj.Call(postalIface+".ClearPersistentList", 0, n.shortAppID, []string{chatJID}).Err
+		// Use modern ClearPersistentList first, falling back to ClearPersistent on older systems
+		if call := obj.Call(postalIface+".ClearPersistentList", 0, n.shortAppID, []string{chatJID}); call.Err != nil {
+			_ = obj.Call(postalIface+".ClearPersistent", 0, n.shortAppID, chatJID).Err
 		}
 	}
 	n.UpdateBadge(unreadTotal)

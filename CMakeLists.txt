@@ -29,6 +29,10 @@ target_link_libraries(whatsut PRIVATE
     Qt5::Quick
 )
 
+add_executable(push-helper
+    push/push_helper.cpp
+)
+
 if(DEFINED ENV{ARCH})
     set(CLICK_ARCH "$ENV{ARCH}")
 else()
@@ -54,4 +58,4 @@ install(FILES whatsut.desktop DESTINATION .)
 install(FILES assets/logo.svg DESTINATION assets)
 install(DIRECTORY qml/ DESTINATION qml)
 install(FILES push/push.json push/push-apparmor.json DESTINATION push)
-install(PROGRAMS push/push-helper DESTINATION push)
+install(TARGETS push-helper RUNTIME DESTINATION push)

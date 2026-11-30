@@ -1,3 +1,0 @@
-#!/bin/sh
-# Minimal Lomiri push-helper passthrough (input JSON in $1 -> output JSON in $2)
-cp "$1" "$2"
