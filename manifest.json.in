@@ -7,6 +7,10 @@
         "whatsut": {
             "apparmor": "whatsut.apparmor",
             "desktop": "whatsut.desktop"
+        },
+        "push": {
+            "apparmor": "push/push-apparmor.json",
+            "push-helper": "push/push.json"
         }
     },
     "version": "0.1.1",

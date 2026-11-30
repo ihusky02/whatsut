@@ -91,10 +91,11 @@ func (n *LomiriNotifier) NotifyMessage(title, body, chatJID string, unreadTotal 
 	obj := conn.Object(postalBusName, n.objectPath)
 	call := obj.Call(postalIface+".Post", 0, n.shortAppID, string(raw))
 	if call.Err != nil {
-		log.Printf("[notify] com.lomiri.Postal.Post (%s) failed: %v — trying freedesktop fallback", n.objectPath, call.Err)
+		log.Printf("[notify] com.lomiri.Postal.Post (%s, app=%s) failed: %v — trying freedesktop fallback", n.objectPath, n.shortAppID, call.Err)
 		n.fallbackFreedesktopNotify(conn, title, body)
 		return
 	}
+	log.Printf("[notify] com.lomiri.Postal.Post OK (app=%s, tag=%s, unread=%d)", n.shortAppID, chatJID, unreadTotal)
 
 	// Ensure launcher emblem counter reflects total unread count
 	n.UpdateBadge(unreadTotal)
