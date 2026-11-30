@@ -44,14 +44,87 @@ Page {
 
     function upsertMessage(msg) {
         if (!msg || msg.chat_jid !== chatViewPage.chatJid) return
+
+        // Update existing bubble in-place (by id or old_id) so ListView NEVER jumps to top
+        var oldId = msg.old_id || ""
         for (var i = 0; i < messagesModel.count; i++) {
-            if (messagesModel.get(i).id === msg.id) {
+            var curId = messagesModel.get(i).id
+            if (curId === msg.id || (oldId !== "" && curId === oldId)) {
                 messagesModel.set(i, msg)
                 return
             }
         }
+
+        // Brand-new message: append and auto-scroll only if mine or user is near bottom
+        var distFromBottom = msgListView.contentHeight - (msgListView.contentY + msgListView.height)
+        var shouldScroll = (msg.from_me === true) || msgListView.atYEnd || distFromBottom < units.gu(15)
         messagesModel.append(msg)
-        msgListView.positionViewAtEnd()
+        if (shouldScroll) {
+            Qt.callLater(function() {
+                msgListView.positionViewAtEnd()
+            })
+        }
+    }
+
+    function mergeMessages(result, scrollToBottom) {
+        if (!Array.isArray(result)) return
+
+        // First load on opening chat
+        if (messagesModel.count === 0) {
+            for (var i = 0; i < result.length; i++) {
+                messagesModel.append(result[i])
+            }
+            Qt.callLater(function() {
+                msgListView.positionViewAtEnd()
+            })
+            return
+        }
+
+        var savedY = msgListView.contentY
+        var savedH = msgListView.contentHeight
+        var wasAtEnd = msgListView.atYEnd
+
+        // Map existing IDs -> indices
+        var existing = {}
+        for (var k = 0; k < messagesModel.count; k++) {
+            existing[messagesModel.get(k).id] = k
+        }
+        var firstTs = messagesModel.get(0).timestamp
+        var insertAt = 0
+
+        for (var j = 0; j < result.length; j++) {
+            var m = result[j]
+            if (existing[m.id] !== undefined) {
+                var idx = existing[m.id]
+                var cur = messagesModel.get(idx)
+                if (cur.media_status !== m.media_status || cur.local_path !== m.local_path || cur.text !== m.text) {
+                    messagesModel.set(idx, m)
+                }
+            } else if (m.timestamp <= firstTs) {
+                // Older message loaded at the top: insert chronologically and shift indices
+                messagesModel.insert(insertAt, m)
+                insertAt++
+                // Rebuild map lazily only for remaining lookups
+                existing = {}
+                for (var r = 0; r < messagesModel.count; r++) {
+                    existing[messagesModel.get(r).id] = r
+                }
+            } else {
+                messagesModel.append(m)
+                existing[m.id] = messagesModel.count - 1
+            }
+        }
+
+        Qt.callLater(function() {
+            if (scrollToBottom || wasAtEnd) {
+                msgListView.positionViewAtEnd()
+            } else {
+                var deltaH = msgListView.contentHeight - savedH
+                if (deltaH > 0) {
+                    msgListView.contentY = savedY + deltaH
+                }
+            }
+        })
     }
 
     function mediaTypeLabel(mt) {
@@ -91,16 +164,7 @@ Page {
         onRpcResult: {
             if (id === chatViewPage.loadReqId) {
                 chatViewPage.loadReqId = -1
-                var prevCount = messagesModel.count
-                messagesModel.clear()
-                if (Array.isArray(result)) {
-                    for (var i = 0; i < result.length; i++) {
-                        messagesModel.append(result[i])
-                    }
-                    if (!chatViewPage.keepScrollOnReload || prevCount === 0) {
-                        msgListView.positionViewAtEnd()
-                    }
-                }
+                chatViewPage.mergeMessages(result, !chatViewPage.keepScrollOnReload)
             } else if (id === chatViewPage.olderReqId) {
                 chatViewPage.olderReqId = -1
                 chatViewPage.historyHint = i18n.tr("Wysłano żądanie do głównego urządzenia — wiadomości pojawią się za chwilę")
@@ -113,19 +177,25 @@ Page {
             }
         }
         onNewMessage: chatViewPage.upsertMessage(message)
-        onChatsUpdated: {
-            // Auto-refresh when ON_DEMAND HistorySync arrives from the primary phone
-            chatViewPage.historyHint = ""
-            chatViewPage.loadMessages(false)
-        }
-        onMediaUpdated: {
-            if (message && message.chat_jid === chatViewPage.chatJid) {
+        onMediaUpdated: chatViewPage.upsertMessage(message)
+        onHistorySynced: {
+            if (!chatJids || chatJids.length === 0 || chatJids.indexOf(chatViewPage.chatJid) !== -1) {
+                chatViewPage.historyHint = ""
                 chatViewPage.loadMessages(false)
             }
         }
     }
 
-    Component.onCompleted: loadMessages(true)
+    Component.onCompleted: {
+        root.activeChatJid = chatViewPage.chatJid
+        loadMessages(true)
+    }
+
+    Component.onDestruction: {
+        if (root.activeChatJid === chatViewPage.chatJid) {
+            root.activeChatJid = ""
+        }
+    }
 
     Rectangle {
         anchors {

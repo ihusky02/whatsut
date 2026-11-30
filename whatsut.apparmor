@@ -3,6 +3,7 @@
         "networking",
         "connectivity",
         "push-notification-client",
+        "audio",
         "content_exchange",
         "content_exchange_source"
     ],

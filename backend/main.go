@@ -8,8 +8,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
-
-	"github.com/godbus/dbus/v5"
 )
 
 const appPackageName = "whatsut.stanislawtlolka.whatsut"
@@ -36,42 +34,10 @@ func resolvePaths() (socketPath, configDir, dataDir, mediaDir string) {
 		xdgCache = filepath.Join(home, ".cache")
 	}
 
-	// Use AppArmor-compatible click package namespace (whatsut.developer)
-	// so both confined click launches and unconfined systemd --user share state.
 	configDir = filepath.Join(xdgConfig, appPackageName)
 	dataDir = filepath.Join(xdgData, appPackageName)
 	mediaDir = filepath.Join(xdgCache, appPackageName, "media")
 	return
-}
-
-// sendLomiriNotification emits a system notification via org.freedesktop.Notifications
-// when the QML UI is inactive (0 connected clients on the UNIX socket).
-func sendLomiriNotification(title, body string) {
-	conn, err := dbus.SessionBus()
-	if err != nil {
-		log.Printf("[notify] session D-Bus unavailable: %v", err)
-		return
-	}
-	obj := conn.Object("org.freedesktop.Notifications", dbus.ObjectPath("/org/freedesktop/Notifications"))
-	hints := map[string]dbus.Variant{
-		"desktop-entry": dbus.MakeVariant("whatsut"),
-		"category":      dbus.MakeVariant("im.received"),
-	}
-	call := obj.Call(
-		"org.freedesktop.Notifications.Notify",
-		0,
-		"whatsut",      // app_name
-		uint32(0),      // replaces_id
-		"whatsut",      // app_icon
-		title,          // summary
-		body,           // body
-		[]string{},     // actions
-		hints,          // hints
-		int32(5000),    // expire_timeout (ms)
-	)
-	if call.Err != nil {
-		log.Printf("[notify] org.freedesktop.Notifications.Notify failed: %v", call.Err)
-	}
 }
 
 func main() {
@@ -111,6 +77,7 @@ func main() {
 	defer waClient.Close()
 
 	ipcServer := NewIPCServer(socketPath, waClient, mediaMgr)
+	notifier := NewLomiriNotifier(appPackageName)
 
 	// Wire notifications & cross-component callbacks
 	mediaMgr.SetUpdateCallback(func(msg StoredMessage) {
@@ -128,13 +95,20 @@ func main() {
 		func() {
 			ipcServer.Broadcast("chats_updated", map[string]bool{"refresh": true})
 		},
+		func(chatJIDs []string) {
+			ipcServer.Broadcast("history_synced", map[string]interface{}{"chat_jids": chatJIDs})
+		},
 		func(jid string) {
 			ipcServer.Broadcast("pairing_success", map[string]string{"jid": jid})
 		},
-		func(title, body, chatJID string) {
-			if ipcServer.ActiveClientCount() == 0 {
-				sendLomiriNotification(title, body)
-			}
+		func(title, body, chatJID string, unreadTotal int) {
+			notifier.NotifyMessage(title, body, chatJID, unreadTotal)
+		},
+		func(chatJID string, unreadTotal int) {
+			notifier.ClearChatNotification(chatJID, unreadTotal)
+		},
+		func(chatJID string) bool {
+			return ipcServer.IsViewingChat(chatJID)
 		},
 	)
 
@@ -149,6 +123,9 @@ func main() {
 	if err := ipcServer.Start(ctx); err != nil {
 		log.Fatalf("[whatsut-daemon] failed to start IPC server: %v", err)
 	}
+
+	// Sync initial launcher icon unread badge on daemon startup
+	notifier.UpdateBadge(waClient.TotalUnreadCount())
 
 	waClient.Start()
 

@@ -62,8 +62,10 @@ type IPCServer struct {
 	wa         *WAClient
 	media      *MediaManager
 
-	mu      sync.RWMutex
-	clients map[*ipcClient]struct{}
+	mu            sync.RWMutex
+	clients       map[*ipcClient]struct{}
+	appActive     bool
+	activeChatJID string
 }
 
 func NewIPCServer(socketPath string, wa *WAClient, media *MediaManager) *IPCServer {
@@ -76,11 +78,17 @@ func NewIPCServer(socketPath string, wa *WAClient, media *MediaManager) *IPCServ
 }
 
 // ActiveClientCount returns how many QML UI windows are currently connected.
-// When 0, incoming messages trigger Lomiri system notifications.
 func (s *IPCServer) ActiveClientCount() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.clients)
+}
+
+// IsViewingChat returns true only if the UI is actively in the foreground AND viewing chatJID.
+func (s *IPCServer) IsViewingChat(chatJID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.clients) > 0 && s.appActive && s.activeChatJID != "" && s.activeChatJID == chatJID
 }
 
 func (s *IPCServer) Start(ctx context.Context) error {
@@ -154,6 +162,10 @@ func (s *IPCServer) handleConn(ctx context.Context, conn net.Conn) {
 		s.mu.Lock()
 		delete(s.clients, client)
 		remaining := len(s.clients)
+		if remaining == 0 {
+			s.appActive = false
+			s.activeChatJID = ""
+		}
 		s.mu.Unlock()
 		log.Printf("[ipc] UI client disconnected (active=%d)", remaining)
 	}()
@@ -334,6 +346,23 @@ func (s *IPCServer) handleMethod(ctx context.Context, method string, rawParams j
 		}
 		if err := s.wa.RequestOlderHistory(ctx, p.JID, p.Count); err != nil {
 			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case "set_app_state":
+		var p struct {
+			Active        bool   `json:"active"`
+			ActiveChatJID string `json:"active_chat_jid"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		s.appActive = p.Active
+		s.activeChatJID = p.ActiveChatJID
+		s.mu.Unlock()
+		if p.Active && p.ActiveChatJID != "" {
+			_ = s.wa.MarkRead(ctx, p.ActiveChatJID)
 		}
 		return map[string]bool{"ok": true}, nil
 

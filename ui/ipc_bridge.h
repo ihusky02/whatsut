@@ -39,6 +39,7 @@ signals:
     void newMessage(const QVariantMap &message);
     void mediaUpdated(const QVariantMap &message);
     void chatsUpdated();
+    void historySynced(const QStringList &chatJids);
     void pairingSuccess(const QString &jid);
     void networkChanged(const QString &previous, const QString &current);
 
