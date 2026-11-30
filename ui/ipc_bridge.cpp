@@ -192,8 +192,17 @@ void IpcBridge::handleJsonLine(const QByteArray &line)
             emit mediaUpdated(params);
         } else if (method == QStringLiteral("chats_updated")) {
             emit chatsUpdated();
+        } else if (method == QStringLiteral("history_synced")) {
+            QStringList jids;
+            const QVariantList rawList = params.value(QStringLiteral("chat_jids")).toList();
+            for (const QVariant &v : rawList) {
+                jids.append(v.toString());
+            }
+            emit historySynced(jids);
         } else if (method == QStringLiteral("pairing_success")) {
             emit pairingSuccess(params.value(QStringLiteral("jid")).toString());
+        } else if (method == QStringLiteral("pairing_error")) {
+            emit pairingError(params.value(QStringLiteral("message")).toString());
         }
         return;
     }

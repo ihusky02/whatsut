@@ -517,6 +517,7 @@ func (mm *MediaManager) performUploadAndSend(ctx context.Context, wc *WAClient, 
 
 	updated, err := wc.GetMessageByID(resp.ID)
 	if err == nil {
+		updated.OldID = stored.ID
 		mm.mu.RLock()
 		cb := mm.onUpdate
 		mm.mu.RUnlock()
@@ -525,6 +526,7 @@ func (mm *MediaManager) performUploadAndSend(ctx context.Context, wc *WAClient, 
 		}
 		return updated, nil
 	}
+	stored.OldID = stored.ID
 	stored.ID = resp.ID
 	stored.MediaStatus = MediaStatusSent
 	return stored, nil

@@ -15,7 +15,6 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
-	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -35,6 +34,7 @@ type ChatSummary struct {
 // StoredMessage represents a single chat message with optional media metadata.
 type StoredMessage struct {
 	ID           string `json:"id"`
+	OldID        string `json:"old_id,omitempty"`
 	ChatJID      string `json:"chat_jid"`
 	Sender       string `json:"sender"`
 	SenderName   string `json:"sender_name"`
@@ -69,12 +69,17 @@ type WAClient struct {
 	mediaMgr     *MediaManager
 	reconnecting bool
 	loggedOut    bool
+	qrReadyCh    chan struct{}
 
-	onStatusChange func(DaemonStatus)
-	onNewMessage   func(StoredMessage)
-	onChatsUpdated func()
-	onPairSuccess  func(jid string)
-	onNotifyLomiri func(title, body, chatJID string)
+	onStatusChange  func(DaemonStatus)
+	onNewMessage    func(StoredMessage)
+	onChatsUpdated  func()
+	onHistorySynced func(chatJIDs []string)
+	onPairSuccess   func(jid string)
+	onPairError     func(msg string)
+	onNotifyLomiri  func(title, body, chatJID string, unreadTotal int)
+	onMarkRead      func(chatJID string, unreadTotal int)
+	isViewingChat   func(chatJID string) bool
 }
 
 func InitAppDB(dbPath string) (*sql.DB, error) {
@@ -126,14 +131,6 @@ func InitAppDB(dbPath string) (*sql.DB, error) {
 }
 
 func NewWAClient(ctx context.Context, sessionDBPath string, appDB *sql.DB, netMon *NetworkMonitor, mediaMgr *MediaManager) (*WAClient, error) {
-	// Request richer history sync and enable on-demand history requests
-	store.DeviceProps.RequireFullSync = proto.Bool(true)
-	if store.DeviceProps.HistorySyncConfig != nil {
-		store.DeviceProps.HistorySyncConfig.FullSyncDaysLimit = proto.Uint32(365)
-		store.DeviceProps.HistorySyncConfig.OnDemandReady = proto.Bool(true)
-		store.DeviceProps.HistorySyncConfig.CompleteOnDemandReady = proto.Bool(true)
-	}
-
 	cctx, cancel := context.WithCancel(ctx)
 	dbLog := waLog.Stdout("WA-DB", "WARN", true)
 	container, err := sqlstore.New(cctx, "sqlite3", fmt.Sprintf("file:%s?_foreign_keys=on&_busy_timeout=5000", sessionDBPath), dbLog)
@@ -170,15 +167,23 @@ func (wc *WAClient) SetCallbacks(
 	onStatus func(DaemonStatus),
 	onNewMsg func(StoredMessage),
 	onChats func(),
+	onHistory func([]string),
 	onPair func(string),
-	onNotify func(title, body, chatJID string),
+	onPairErr func(string),
+	onNotify func(title, body, chatJID string, unreadTotal int),
+	onMarkRead func(chatJID string, unreadTotal int),
+	isViewing func(chatJID string) bool,
 ) {
 	wc.mu.Lock()
 	wc.onStatusChange = onStatus
 	wc.onNewMessage = onNewMsg
 	wc.onChatsUpdated = onChats
+	wc.onHistorySynced = onHistory
 	wc.onPairSuccess = onPair
+	wc.onPairError = onPairErr
 	wc.onNotifyLomiri = onNotify
+	wc.onMarkRead = onMarkRead
+	wc.isViewingChat = isViewing
 	wc.mu.Unlock()
 }
 
@@ -229,11 +234,29 @@ func (wc *WAClient) RequestPairingCode(ctx context.Context, rawPhone string) (st
 		return "", errors.New("urządzenie jest już sparowane; najpierw wyloguj się w Ustawieniach")
 	}
 
-	if !wc.client.IsConnected() {
-		if err := wc.client.Connect(); err != nil {
-			return "", fmt.Errorf("nie udało się połączyć z serwerami WhatsApp: %w", err)
-		}
-		time.Sleep(500 * time.Millisecond)
+	// Always start a fresh websocket session before PairPhone so we get the full 160-second pairing window
+	if wc.client.IsConnected() {
+		wc.client.Disconnect()
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	qrCh := make(chan struct{}, 1)
+	wc.mu.Lock()
+	wc.qrReadyCh = qrCh
+	wc.mu.Unlock()
+
+	if err := wc.client.Connect(); err != nil {
+		return "", fmt.Errorf("nie udało się połączyć z serwerami WhatsApp: %w", err)
+	}
+
+	// Per whatsmeow docs: wait for the first *events.QR event before calling PairPhone
+	select {
+	case <-qrCh:
+		log.Printf("[wa] QR handshake ready; requesting pairing code for %s", cleanPhone)
+	case <-time.After(6 * time.Second):
+		log.Printf("[wa] QR event wait timed out; proceeding with PairPhone")
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
 
 	code, err := wc.client.PairPhone(
@@ -340,6 +363,17 @@ func (wc *WAClient) reconnectWithBackoff() {
 
 func (wc *WAClient) handleEvent(rawEvt interface{}) {
 	switch evt := rawEvt.(type) {
+	case *events.QR:
+		wc.mu.RLock()
+		ch := wc.qrReadyCh
+		wc.mu.RUnlock()
+		if ch != nil {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+
 	case *events.Connected:
 		log.Printf("[wa] connected to WhatsApp")
 		wc.emitStatus()
@@ -353,7 +387,13 @@ func (wc *WAClient) handleEvent(rawEvt interface{}) {
 		log.Printf("[wa] disconnected from WhatsApp")
 		wc.emitStatus()
 		if wc.netMon.IsOnline() && wc.client.Store.ID != nil {
-			go wc.reconnectWithBackoff()
+			// Give whatsmeow's built-in 515 post-pairing auto-reconnect a moment before starting our own backoff loop
+			go func() {
+				time.Sleep(3 * time.Second)
+				if !wc.client.IsConnected() && wc.netMon.IsOnline() && wc.client.Store.ID != nil {
+					wc.reconnectWithBackoff()
+				}
+			}()
 		}
 
 	case *events.LoggedOut:
@@ -372,6 +412,15 @@ func (wc *WAClient) handleEvent(rawEvt interface{}) {
 		wc.emitStatus()
 		if cb != nil {
 			cb(evt.ID.String())
+		}
+
+	case *events.PairError:
+		log.Printf("[wa] pairing error: %v", evt.Error)
+		wc.mu.RLock()
+		cb := wc.onPairError
+		wc.mu.RUnlock()
+		if cb != nil && evt.Error != nil {
+			cb(evt.Error.Error())
 		}
 
 	case *events.Contact:
@@ -616,6 +665,11 @@ func (wc *WAClient) processIncomingMessage(evt *events.Message, isHistory bool) 
 		preview = mediaPreviewLabel(mediaMeta.MediaType, text)
 	}
 
+	wc.mu.RLock()
+	viewingFn := wc.isViewingChat
+	wc.mu.RUnlock()
+	isViewing := !isHistory && viewingFn != nil && viewingFn(chatJID)
+
 	chatName := ""
 	if !evt.Info.IsGroup {
 		chatName = wc.lookupBestNameForJID(wc.ctx, evt.Info.Chat)
@@ -623,7 +677,8 @@ func (wc *WAClient) processIncomingMessage(evt *events.Message, isHistory bool) 
 			chatName = evt.Info.PushName
 		}
 	}
-	_ = wc.UpdateChatSummary(chatJID, chatName, preview, ts, !isHistory && !evt.Info.IsFromMe)
+	shouldIncUnread := !isHistory && !evt.Info.IsFromMe && !isViewing
+	_ = wc.UpdateChatSummary(chatJID, chatName, preview, ts, shouldIncUnread)
 
 	if !isHistory {
 		if mediaMeta != nil {
@@ -638,7 +693,7 @@ func (wc *WAClient) processIncomingMessage(evt *events.Message, isHistory bool) 
 		if onMsg != nil {
 			onMsg(stored)
 		}
-		if !evt.Info.IsFromMe && onNotify != nil {
+		if !evt.Info.IsFromMe && !isViewing && onNotify != nil {
 			title := chatName
 			if title == "" {
 				title = senderName
@@ -646,7 +701,7 @@ func (wc *WAClient) processIncomingMessage(evt *events.Message, isHistory bool) 
 			if title == "" {
 				title = evt.Info.Chat.User
 			}
-			onNotify(title, preview, chatJID)
+			onNotify(title, preview, chatJID, wc.TotalUnreadCount())
 		}
 	}
 }
@@ -658,6 +713,7 @@ func (wc *WAClient) handleHistorySync(evt *events.HistorySync) {
 
 	syncType := evt.Data.GetSyncType().String()
 	fullAllowed := wc.mediaMgr.ShouldSyncFullHistory()
+	var affected []string
 	if !fullAllowed && syncType != "ON_DEMAND" {
 		log.Printf("[wa] HistorySync (%s) on mobile with sync_history_on_mobile=false: importing last 24h text only, deferring full batch until Wi-Fi", syncType)
 		if raw, err := proto.Marshal(evt.Data); err == nil {
@@ -666,14 +722,15 @@ func (wc *WAClient) handleHistorySync(evt *events.HistorySync) {
 				raw, time.Now().Unix(),
 			)
 		}
-		wc.importHistoryData(evt.Data, true)
+		affected = wc.importHistoryData(evt.Data, true)
 	} else {
 		log.Printf("[wa] importing HistorySync (%s, %d conversations, %d pushnames)", syncType, len(evt.Data.GetConversations()), len(evt.Data.GetPushnames()))
-		wc.importHistoryData(evt.Data, false)
+		affected = wc.importHistoryData(evt.Data, false)
 	}
 
 	go wc.SyncAllNames(wc.ctx)
 	wc.emitChatsUpdated()
+	wc.emitHistorySynced(affected)
 }
 
 func (wc *WAClient) FlushDeferredHistorySync() {
@@ -702,20 +759,23 @@ func (wc *WAClient) FlushDeferredHistorySync() {
 	}
 
 	log.Printf("[wa] flushing %d deferred HistorySync batches on Wi-Fi", len(items))
+	var affected []string
 	for _, it := range items {
 		var data waHistorySync.HistorySync
 		if err := proto.Unmarshal(it.payload, &data); err == nil {
-			wc.importHistoryData(&data, false)
+			affected = append(affected, wc.importHistoryData(&data, false)...)
 		}
 		_, _ = wc.appDB.Exec(`DELETE FROM deferred_history_sync WHERE id = ?`, it.id)
 	}
 
 	go wc.SyncAllNames(wc.ctx)
 	wc.emitChatsUpdated()
+	wc.emitHistorySynced(affected)
 }
 
-func (wc *WAClient) importHistoryData(data *waHistorySync.HistorySync, mobileRecentTextOnly bool) {
+func (wc *WAClient) importHistoryData(data *waHistorySync.HistorySync, mobileRecentTextOnly bool) []string {
 	cutoff := time.Now().Add(-24 * time.Hour).Unix()
+	affectedSet := make(map[string]struct{})
 
 	// Build a quick lookup map of pushnames included in this HistorySync chunk
 	pushnames := make(map[string]string, len(data.GetPushnames()))
@@ -763,6 +823,7 @@ func (wc *WAClient) importHistoryData(data *waHistorySync.HistorySync, mobileRec
 
 		convTS := int64(conv.GetConversationTimestamp())
 		_ = wc.UpdateChatSummary(chatJIDStr, chatName, "", convTS, false)
+		affectedSet[chatJIDStr] = struct{}{}
 
 		for _, hmsg := range conv.GetMessages() {
 			webMsg := hmsg.GetMessage()
@@ -789,6 +850,12 @@ func (wc *WAClient) importHistoryData(data *waHistorySync.HistorySync, mobileRec
 	for jidStr, pname := range pushnames {
 		wc.updateChatNameOnly(jidStr, pname, false)
 	}
+
+	affected := make([]string, 0, len(affectedSet))
+	for jidStr := range affectedSet {
+		affected = append(affected, jidStr)
+	}
+	return affected
 }
 
 // RequestOlderHistory asks the primary WhatsApp phone for older messages in chatJID (ON_DEMAND HistorySync).
@@ -911,7 +978,19 @@ func (wc *WAClient) MarkRead(ctx context.Context, chatJIDStr string) error {
 		return err
 	}
 	wc.emitChatsUpdated()
+	wc.mu.RLock()
+	cb := wc.onMarkRead
+	wc.mu.RUnlock()
+	if cb != nil {
+		cb(chatJIDStr, wc.TotalUnreadCount())
+	}
 	return nil
+}
+
+func (wc *WAClient) TotalUnreadCount() int {
+	var total int
+	_ = wc.appDB.QueryRow(`SELECT COALESCE(SUM(unread_count), 0) FROM chats`).Scan(&total)
+	return total
 }
 
 func (wc *WAClient) Logout(ctx context.Context) error {
@@ -1069,6 +1148,30 @@ func (wc *WAClient) GetMessageByID(msgID string) (StoredMessage, error) {
 	return m, err
 }
 
+// EnsureConnected triggers a fast reconnect when returning from Ubuntu Touch app suspension.
+func (wc *WAClient) EnsureConnected() {
+	if wc.client == nil || wc.client.Store.ID == nil {
+		return
+	}
+	if !wc.client.IsConnected() && wc.netMon.IsOnline() {
+		go wc.reconnectWithBackoff()
+	}
+}
+
+// SendTestNotification emits a test Lomiri Postal notification (sound + drawer + icon badge).
+func (wc *WAClient) SendTestNotification() {
+	wc.mu.RLock()
+	onNotify := wc.onNotifyLomiri
+	wc.mu.RUnlock()
+	if onNotify != nil {
+		count := wc.TotalUnreadCount()
+		if count < 1 {
+			count = 1
+		}
+		onNotify("WhatsUT — Test powiadomień", "Powiadomienia dźwiękowe i znacznik ikony działają poprawnie.", "whatsut-test", count)
+	}
+}
+
 func (wc *WAClient) emitStatus() {
 	wc.mu.RLock()
 	cb := wc.onStatusChange
@@ -1084,6 +1187,18 @@ func (wc *WAClient) emitChatsUpdated() {
 	wc.mu.RUnlock()
 	if cb != nil {
 		cb()
+	}
+}
+
+func (wc *WAClient) emitHistorySynced(chatJIDs []string) {
+	if len(chatJIDs) == 0 {
+		return
+	}
+	wc.mu.RLock()
+	cb := wc.onHistorySynced
+	wc.mu.RUnlock()
+	if cb != nil {
+		cb(chatJIDs)
 	}
 }
 

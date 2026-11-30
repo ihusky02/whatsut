@@ -43,6 +43,10 @@ Page {
                 pairingPage.errorText = message
             }
         }
+        onPairingError: {
+            pairingPage.busy = false
+            pairingPage.errorText = i18n.tr("Błąd parowania: ") + message
+        }
     }
 
     Flickable {
@@ -199,7 +203,7 @@ Page {
                         wrapMode: Text.WordWrap
                         fontSize: "small"
                         color: "#333333"
-                        text: i18n.tr("W głównej aplikacji WhatsApp (na komputerze lub w Waydroid) otwórz: Połączone urządzenia → Połącz urządzenie → Połącz za pomocą numeru telefonu i wpisz powyższy kod.")
+                        text: i18n.tr("W głównej aplikacji WhatsApp (na komputerze lub w Waydroid) otwórz: Połączone urządzenia → Połącz urządzenie → Połącz za pomocą numeru telefonu i wpisz powyższy kod.\n\nWażne (Waydroid na tym samym telefonie): po wpisaniu kodu od razu przełącz się z powrotem na WhatsUT (lub wcześniej włącz „Prevent app suspension” w UT Tweak Tool), aby system nie uśpił WhatsUT podczas wymiany kluczy!")
                     }
                 }
             }

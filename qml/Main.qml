@@ -18,6 +18,18 @@ MainView {
     readonly property color waChatBg: "#ECE5DD"
 
     property bool initialRouteDone: false
+    property string activeChatJid: ""
+
+    function pushAppStateToDaemon() {
+        if (!WhatsutBridge.daemonConnected) return
+        var isActive = (Qt.application.state === Qt.ApplicationActive)
+        WhatsutBridge.call("set_app_state", {
+            "active": isActive,
+            "active_chat_jid": isActive ? root.activeChatJid : ""
+        })
+    }
+
+    onActiveChatJidChanged: pushAppStateToDaemon()
 
     function routeByAuthState() {
         if (WhatsutBridge.loggedIn) {
@@ -65,10 +77,18 @@ MainView {
     }
 
     Connections {
+        target: Qt.application
+        onStateChanged: root.pushAppStateToDaemon()
+    }
+
+    Connections {
         target: WhatsutBridge
         onDaemonConnectedChanged: {
-            if (WhatsutBridge.daemonConnected && !initialRouteDone) {
-                routeByAuthState()
+            if (WhatsutBridge.daemonConnected) {
+                root.pushAppStateToDaemon()
+                if (!initialRouteDone) {
+                    routeByAuthState()
+                }
             }
         }
         onWaStatusChanged: {

@@ -297,6 +297,59 @@ Page {
                 }
             }
 
+            // Section: Background & Notifications
+            ListItem {
+                height: units.gu(4.5)
+                color: "#EEEEEE"
+                Label {
+                    anchors { left: parent.left; leftMargin: units.gu(2); verticalCenter: parent.verticalCenter }
+                    text: i18n.tr("Praca w tle i powiadomienia")
+                    font.bold: true
+                    color: root.waPrimary
+                }
+            }
+
+            ListItem {
+                height: bgInfoCol.height + units.gu(2.4)
+                Column {
+                    id: bgInfoCol
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        verticalCenter: parent.verticalCenter
+                        margins: units.gu(2)
+                    }
+                    spacing: units.gu(1.2)
+
+                    Label {
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        fontSize: "small"
+                        color: theme.palette.normal.backgroundSecondaryText
+                        text: i18n.tr("Ubuntu Touch domyślnie usypia aplikacje w tle. Aby odbierać powiadomienia bez ręcznej konfiguracji terminala, włącz „Prevent app suspension” dla WhatsUT w aplikacji UT Tweak Tool (z OpenStore).")
+                    }
+
+                    Button {
+                        width: parent.width
+                        color: root.waPrimary
+                        text: i18n.tr("Testuj powiadomienie (dźwięk + znacznik)")
+                        onClicked: WhatsutBridge.call("test_notification")
+                    }
+
+                    Button {
+                        id: copySystemdBtn
+                        width: parent.width
+                        property bool copiedCmd: false
+                        text: copiedCmd ? i18n.tr("Skopiowano komendę usługi w tle ✓") : i18n.tr("Kopiuj komendę usługi w tle (opcjonalnie)")
+                        onClicked: {
+                            var cmd = "APP_DIR=$(readlink -f $(click info whatsut.stanislawtlolka.whatsut | sed -n 's/.*\"_directory\": \"\\([^\"]*\\)\".*/\\1/p')); mkdir -p ~/.config/systemd/user && printf '[Unit]\\nDescription=WhatsUT Background Daemon\\nAfter=network.target\\n\\n[Service]\\nExecStart=%s/bin/whatsut-daemon\\nRestart=always\\nRestartSec=3\\n\\n[Install]\\nWantedBy=default.target\\n' \"$(dirname \"$APP_DIR\")/current\" > ~/.config/systemd/user/whatsut-daemon.service && systemctl --user daemon-reload && systemctl --user enable --now whatsut-daemon.service"
+                            WhatsutBridge.copyToClipboard(cmd)
+                            copiedCmd = true
+                        }
+                    }
+                }
+            }
+
             // Section: Account
             ListItem {
                 height: units.gu(4.5)
