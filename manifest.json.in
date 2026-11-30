@@ -1,0 +1,15 @@
+{
+    "name": "whatsut.stanislawtlolka.whatsut",
+    "description": "Nieoficjalny, lekki natywny klient sieci WhatsApp dla Ubuntu Touch (Lomiri) oparty o Go (whatsmeow) i QML",
+    "architecture": "@CLICK_ARCH@",
+    "title": "WhatsUT",
+    "hooks": {
+        "whatsut": {
+            "apparmor": "whatsut.apparmor",
+            "desktop": "whatsut.desktop"
+        }
+    },
+    "version": "0.1.0",
+    "maintainer": "Stanisław Tlołka <stanislawtlolka@gmail.com>",
+    "framework": "@CLICK_FRAMEWORK@"
+}

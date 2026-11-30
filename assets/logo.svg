@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F9D8A"/>
+      <stop offset="100%" stop-color="#064E46"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F26B3A"/>
+      <stop offset="100%" stop-color="#D94418"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded squircle background -->
+  <rect width="256" height="256" rx="58" fill="url(#bgGrad)"/>
+  <!-- Original geometric layered chat bubble -->
+  <path d="M52 74c0-15.5 12.5-28 28-28h96c15.5 0 28 12.5 28 28v76c0 15.5-12.5 28-28 28h-58l-38 28v-28h-0c-15.5 0-28-12.5-28-28V74z" fill="#FFFFFF"/>
+  <!-- Minimalist chat lines inside bubble -->
+  <rect x="82" y="84" width="92" height="14" rx="7" fill="#0F9D8A"/>
+  <rect x="82" y="110" width="66" height="14" rx="7" fill="#0F9D8A" opacity="0.72"/>
+  <rect x="82" y="136" width="44" height="14" rx="7" fill="#0F9D8A" opacity="0.48"/>
+  <!-- Ubuntu Touch inspired orange ring badge -->
+  <circle cx="198" cy="58" r="26" fill="url(#accentGrad)"/>
+  <circle cx="198" cy="58" r="11" fill="none" stroke="#FFFFFF" stroke-width="5"/>
+</svg>

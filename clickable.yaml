@@ -1,0 +1,11 @@
+clickable_minimum_required: 8.0.0
+framework: ubuntu-sdk-20.04
+builder: cmake
+kill: whatsut
+dependencies_host:
+  - gcc-aarch64-linux-gnu
+  - libc6-dev-arm64-cross
+  - curl
+  - ca-certificates
+postbuild:
+  - bash "${SRC_DIR}/scripts/build-backend.sh" "${SRC_DIR}" "${BUILD_DIR}" "${INSTALL_DIR}" "${ARCH}"

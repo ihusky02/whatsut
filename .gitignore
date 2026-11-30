@@ -1,0 +1,9 @@
+build/
+*.click
+*.db
+*.db-shm
+*.db-wal
+*.sock
+.clickable/
+.DS_Store
+*~

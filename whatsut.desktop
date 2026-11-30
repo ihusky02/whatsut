@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=WhatsUT
+Comment=Lekki natywny klient WhatsApp dla Ubuntu Touch
+Exec=bin/whatsut %u
+Icon=assets/logo.svg
+Terminal=false
+Type=Application
+X-Ubuntu-Touch=true
+X-Ubuntu-Splash-Color=#075E54
+X-Ubuntu-Splash-Show-Header=false
+Categories=Network;InstantMessaging;Chat;
