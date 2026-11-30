@@ -15,7 +15,6 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
-	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -70,12 +69,14 @@ type WAClient struct {
 	mediaMgr     *MediaManager
 	reconnecting bool
 	loggedOut    bool
+	qrReadyCh    chan struct{}
 
 	onStatusChange  func(DaemonStatus)
 	onNewMessage    func(StoredMessage)
 	onChatsUpdated  func()
 	onHistorySynced func(chatJIDs []string)
 	onPairSuccess   func(jid string)
+	onPairError     func(msg string)
 	onNotifyLomiri  func(title, body, chatJID string, unreadTotal int)
 	onMarkRead      func(chatJID string, unreadTotal int)
 	isViewingChat   func(chatJID string) bool
@@ -130,14 +131,6 @@ func InitAppDB(dbPath string) (*sql.DB, error) {
 }
 
 func NewWAClient(ctx context.Context, sessionDBPath string, appDB *sql.DB, netMon *NetworkMonitor, mediaMgr *MediaManager) (*WAClient, error) {
-	// Request richer history sync and enable on-demand history requests
-	store.DeviceProps.RequireFullSync = proto.Bool(true)
-	if store.DeviceProps.HistorySyncConfig != nil {
-		store.DeviceProps.HistorySyncConfig.FullSyncDaysLimit = proto.Uint32(365)
-		store.DeviceProps.HistorySyncConfig.OnDemandReady = proto.Bool(true)
-		store.DeviceProps.HistorySyncConfig.CompleteOnDemandReady = proto.Bool(true)
-	}
-
 	cctx, cancel := context.WithCancel(ctx)
 	dbLog := waLog.Stdout("WA-DB", "WARN", true)
 	container, err := sqlstore.New(cctx, "sqlite3", fmt.Sprintf("file:%s?_foreign_keys=on&_busy_timeout=5000", sessionDBPath), dbLog)
@@ -176,6 +169,7 @@ func (wc *WAClient) SetCallbacks(
 	onChats func(),
 	onHistory func([]string),
 	onPair func(string),
+	onPairErr func(string),
 	onNotify func(title, body, chatJID string, unreadTotal int),
 	onMarkRead func(chatJID string, unreadTotal int),
 	isViewing func(chatJID string) bool,
@@ -186,6 +180,7 @@ func (wc *WAClient) SetCallbacks(
 	wc.onChatsUpdated = onChats
 	wc.onHistorySynced = onHistory
 	wc.onPairSuccess = onPair
+	wc.onPairError = onPairErr
 	wc.onNotifyLomiri = onNotify
 	wc.onMarkRead = onMarkRead
 	wc.isViewingChat = isViewing
@@ -239,11 +234,29 @@ func (wc *WAClient) RequestPairingCode(ctx context.Context, rawPhone string) (st
 		return "", errors.New("urządzenie jest już sparowane; najpierw wyloguj się w Ustawieniach")
 	}
 
-	if !wc.client.IsConnected() {
-		if err := wc.client.Connect(); err != nil {
-			return "", fmt.Errorf("nie udało się połączyć z serwerami WhatsApp: %w", err)
-		}
-		time.Sleep(500 * time.Millisecond)
+	// Always start a fresh websocket session before PairPhone so we get the full 160-second pairing window
+	if wc.client.IsConnected() {
+		wc.client.Disconnect()
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	qrCh := make(chan struct{}, 1)
+	wc.mu.Lock()
+	wc.qrReadyCh = qrCh
+	wc.mu.Unlock()
+
+	if err := wc.client.Connect(); err != nil {
+		return "", fmt.Errorf("nie udało się połączyć z serwerami WhatsApp: %w", err)
+	}
+
+	// Per whatsmeow docs: wait for the first *events.QR event before calling PairPhone
+	select {
+	case <-qrCh:
+		log.Printf("[wa] QR handshake ready; requesting pairing code for %s", cleanPhone)
+	case <-time.After(6 * time.Second):
+		log.Printf("[wa] QR event wait timed out; proceeding with PairPhone")
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
 
 	code, err := wc.client.PairPhone(
@@ -350,6 +363,17 @@ func (wc *WAClient) reconnectWithBackoff() {
 
 func (wc *WAClient) handleEvent(rawEvt interface{}) {
 	switch evt := rawEvt.(type) {
+	case *events.QR:
+		wc.mu.RLock()
+		ch := wc.qrReadyCh
+		wc.mu.RUnlock()
+		if ch != nil {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+
 	case *events.Connected:
 		log.Printf("[wa] connected to WhatsApp")
 		wc.emitStatus()
@@ -363,7 +387,13 @@ func (wc *WAClient) handleEvent(rawEvt interface{}) {
 		log.Printf("[wa] disconnected from WhatsApp")
 		wc.emitStatus()
 		if wc.netMon.IsOnline() && wc.client.Store.ID != nil {
-			go wc.reconnectWithBackoff()
+			// Give whatsmeow's built-in 515 post-pairing auto-reconnect a moment before starting our own backoff loop
+			go func() {
+				time.Sleep(3 * time.Second)
+				if !wc.client.IsConnected() && wc.netMon.IsOnline() && wc.client.Store.ID != nil {
+					wc.reconnectWithBackoff()
+				}
+			}()
 		}
 
 	case *events.LoggedOut:
@@ -382,6 +412,15 @@ func (wc *WAClient) handleEvent(rawEvt interface{}) {
 		wc.emitStatus()
 		if cb != nil {
 			cb(evt.ID.String())
+		}
+
+	case *events.PairError:
+		log.Printf("[wa] pairing error: %v", evt.Error)
+		wc.mu.RLock()
+		cb := wc.onPairError
+		wc.mu.RUnlock()
+		if cb != nil && evt.Error != nil {
+			cb(evt.Error.Error())
 		}
 
 	case *events.Contact:

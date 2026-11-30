@@ -101,6 +101,9 @@ func main() {
 		func(jid string) {
 			ipcServer.Broadcast("pairing_success", map[string]string{"jid": jid})
 		},
+		func(errMsg string) {
+			ipcServer.Broadcast("pairing_error", map[string]string{"message": errMsg})
+		},
 		func(title, body, chatJID string, unreadTotal int) {
 			notifier.NotifyMessage(title, body, chatJID, unreadTotal)
 		},
