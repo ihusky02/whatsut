@@ -361,9 +361,16 @@ func (s *IPCServer) handleMethod(ctx context.Context, method string, rawParams j
 		s.appActive = p.Active
 		s.activeChatJID = p.ActiveChatJID
 		s.mu.Unlock()
-		if p.Active && p.ActiveChatJID != "" {
-			_ = s.wa.MarkRead(ctx, p.ActiveChatJID)
+		if p.Active {
+			s.wa.EnsureConnected()
+			if p.ActiveChatJID != "" {
+				_ = s.wa.MarkRead(ctx, p.ActiveChatJID)
+			}
 		}
+		return map[string]bool{"ok": true}, nil
+
+	case "test_notification":
+		s.wa.SendTestNotification()
 		return map[string]bool{"ok": true}, nil
 
 	default:

@@ -1109,6 +1109,30 @@ func (wc *WAClient) GetMessageByID(msgID string) (StoredMessage, error) {
 	return m, err
 }
 
+// EnsureConnected triggers a fast reconnect when returning from Ubuntu Touch app suspension.
+func (wc *WAClient) EnsureConnected() {
+	if wc.client == nil || wc.client.Store.ID == nil {
+		return
+	}
+	if !wc.client.IsConnected() && wc.netMon.IsOnline() {
+		go wc.reconnectWithBackoff()
+	}
+}
+
+// SendTestNotification emits a test Lomiri Postal notification (sound + drawer + icon badge).
+func (wc *WAClient) SendTestNotification() {
+	wc.mu.RLock()
+	onNotify := wc.onNotifyLomiri
+	wc.mu.RUnlock()
+	if onNotify != nil {
+		count := wc.TotalUnreadCount()
+		if count < 1 {
+			count = 1
+		}
+		onNotify("WhatsUT — Test powiadomień", "Powiadomienia dźwiękowe i znacznik ikony działają poprawnie.", "whatsut-test", count)
+	}
+}
+
 func (wc *WAClient) emitStatus() {
 	wc.mu.RLock()
 	cb := wc.onStatusChange
