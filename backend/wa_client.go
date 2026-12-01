@@ -56,6 +56,14 @@ type StoredMessage struct {
 	MediaStatus   string `json:"media_status"`
 	LocalPath     string `json:"local_path"`
 	ReceiptStatus string `json:"receipt_status"`
+	Reactions     string `json:"reactions"`
+}
+
+// ReactionUpdate notifies the QML UI that reactions on a message changed.
+type ReactionUpdate struct {
+	ChatJID   string `json:"chat_jid"`
+	MessageID string `json:"message_id"`
+	Reactions string `json:"reactions"`
 }
 
 // ContactPresence represents live online/last-seen/typing state for a 1-on-1 contact.
@@ -109,6 +117,7 @@ type WAClient struct {
 	onMarkRead       func(chatJID string, unreadTotal int)
 	onPresenceUpdate func(ContactPresence)
 	onReceiptUpdate  func(ReceiptUpdate)
+	onReactionUpdate func(ReactionUpdate)
 	isViewingChat    func(chatJID string) bool
 }
 
@@ -153,6 +162,15 @@ func InitAppDB(dbPath string) (*sql.DB, error) {
 		payload BLOB NOT NULL,
 		created_at INTEGER NOT NULL
 	);
+	CREATE TABLE IF NOT EXISTS message_reactions (
+		message_id TEXT NOT NULL,
+		chat_jid TEXT NOT NULL,
+		sender_jid TEXT NOT NULL,
+		emoji TEXT NOT NULL DEFAULT '',
+		timestamp INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (message_id, sender_jid)
+	);
+	CREATE INDEX IF NOT EXISTS idx_reactions_msg ON message_reactions(message_id);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
@@ -206,10 +224,12 @@ func (wc *WAClient) SetCallManager(cm *CallManager) {
 func (wc *WAClient) SetRealtimeCallbacks(
 	onPresence func(ContactPresence),
 	onReceipt func(ReceiptUpdate),
+	onReaction func(ReactionUpdate),
 ) {
 	wc.mu.Lock()
 	wc.onPresenceUpdate = onPresence
 	wc.onReceiptUpdate = onReceipt
+	wc.onReactionUpdate = onReaction
 	wc.mu.Unlock()
 }
 
@@ -700,6 +720,18 @@ func (wc *WAClient) processIncomingMessage(evt *events.Message, isHistory bool, 
 
 	text := extractTextFromMessage(innerMsg)
 
+	// Handle incoming emoji reactions (both standard ReactionMessage and encrypted community reactions)
+	if react := innerMsg.GetReactionMessage(); react != nil {
+		wc.handleReactionMessage(evt, react, isHistory)
+		return
+	}
+	if innerMsg.GetEncReactionMessage() != nil && wc.client != nil {
+		if react, derr := wc.client.DecryptReaction(wc.ctx, evt); derr == nil && react != nil {
+			wc.handleReactionMessage(evt, react, isHistory)
+			return
+		}
+	}
+
 	// Intercept WhatsUT P2P audio call signaling frames so they never clutter the chat UI
 	if text != "" && isWhatsUTCallSignal(text) {
 		if !isHistory {
@@ -939,6 +971,27 @@ func (wc *WAClient) importHistoryData(data *waHistorySync.HistorySync, mobileRec
 				}
 			}
 			wc.processIncomingMessage(parsed, true, webMsgStatusToReceipt(webMsg.GetStatus()))
+			for _, r := range webMsg.GetReactions() {
+				emoji := strings.TrimSpace(r.GetText())
+				if emoji == "" {
+					continue
+				}
+				sender := chatJIDStr
+				if r.GetKey().GetFromMe() {
+					sender = wc.OwnJIDString()
+				} else if part := r.GetKey().GetParticipant(); part != "" {
+					if pj, perr := types.ParseJID(part); perr == nil {
+						sender = pj.ToNonAD().String()
+					} else {
+						sender = part
+					}
+				}
+				rts := r.GetSenderTimestampMS() / 1000
+				if rts <= 0 {
+					rts = parsed.Info.Timestamp.Unix()
+				}
+				wc.upsertReactionDB(parsed.Info.ID, chatJIDStr, sender, emoji, rts)
+			}
 		}
 	}
 
@@ -1278,6 +1331,7 @@ func (wc *WAClient) GetMessages(chatJID string, limit, offset int) ([]StoredMess
 			if m.ReceiptStatus == "" {
 				m.ReceiptStatus = ReceiptStatusSent
 			}
+			m.Reactions = wc.GetMessageReactionsSummary(m.ID)
 			msgs = append(msgs, m)
 		}
 	}
@@ -1300,6 +1354,9 @@ func (wc *WAClient) GetMessageByID(msgID string) (StoredMessage, error) {
 	m.FromMe = fromMeInt == 1
 	if m.ReceiptStatus == "" {
 		m.ReceiptStatus = ReceiptStatusSent
+	}
+	if err == nil {
+		m.Reactions = wc.GetMessageReactionsSummary(m.ID)
 	}
 	return m, err
 }
@@ -1853,4 +1910,249 @@ func (wc *WAClient) LogLocalCallMessage(chatJIDStr, text string, fromMe bool) {
 	if onMsg != nil {
 		onMsg(stored)
 	}
+}
+
+func (wc *WAClient) upsertReactionDB(msgID, chatJID, senderJID, emoji string, ts int64) {
+	if msgID == "" || senderJID == "" {
+		return
+	}
+	if emoji == "" {
+		_, _ = wc.appDB.Exec(`DELETE FROM message_reactions WHERE message_id = ? AND sender_jid = ?`, msgID, senderJID)
+		return
+	}
+	_, _ = wc.appDB.Exec(`
+		INSERT INTO message_reactions (message_id, chat_jid, sender_jid, emoji, timestamp)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(message_id, sender_jid) DO UPDATE SET
+			emoji = excluded.emoji,
+			timestamp = excluded.timestamp`,
+		msgID, chatJID, senderJID, emoji, ts,
+	)
+}
+
+// GetMessageReactionsSummary returns a compact emoji summary (e.g. "👍" or "👍 2 ❤️") for a message.
+func (wc *WAClient) GetMessageReactionsSummary(msgID string) string {
+	if msgID == "" {
+		return ""
+	}
+	rows, err := wc.appDB.Query(`
+		SELECT emoji FROM message_reactions
+		WHERE message_id = ? AND emoji != ''
+		ORDER BY timestamp ASC`, msgID)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+
+	order := make([]string, 0)
+	counts := make(map[string]int)
+	for rows.Next() {
+		var e string
+		if rows.Scan(&e) == nil && e != "" {
+			if counts[e] == 0 {
+				order = append(order, e)
+			}
+			counts[e]++
+		}
+	}
+	if len(order) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(order))
+	for _, e := range order {
+		if counts[e] > 1 {
+			parts = append(parts, fmt.Sprintf("%s %d", e, counts[e]))
+		} else {
+			parts = append(parts, e)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func reactionTargetSnippet(m StoredMessage) string {
+	icon := ""
+	switch m.MediaType {
+	case "image":
+		icon = "📷 "
+	case "video":
+		icon = "🎥 "
+	case "audio":
+		icon = "🎵 "
+	case "document":
+		icon = "📄 "
+	}
+	txt := strings.TrimSpace(m.Text)
+	if txt != "" {
+		runes := []rune(txt)
+		if len(runes) > 40 {
+			txt = string(runes[:40]) + "…"
+		}
+		if icon != "" {
+			return icon + txt
+		}
+		return "„" + txt + "”"
+	}
+	if icon != "" {
+		switch m.MediaType {
+		case "image":
+			return "📷 Zdjęcie"
+		case "video":
+			return "🎥 Wideo"
+		case "audio":
+			return "🎵 Audio"
+		default:
+			return "📄 Dokument"
+		}
+	}
+	return ""
+}
+
+func (wc *WAClient) handleReactionMessage(evt *events.Message, react *waE2E.ReactionMessage, isHistory bool) {
+	if evt == nil || react == nil {
+		return
+	}
+	targetID := react.GetKey().GetID()
+	if targetID == "" {
+		return
+	}
+
+	emoji := strings.TrimSpace(react.GetText())
+	chatJID := evt.Info.Chat.ToNonAD().String()
+	senderJID := evt.Info.Sender.ToNonAD().String()
+	if evt.Info.IsFromMe {
+		senderJID = wc.OwnJIDString()
+	}
+	ts := react.GetSenderTimestampMS() / 1000
+	if ts <= 0 {
+		ts = evt.Info.Timestamp.Unix()
+	}
+	if ts <= 0 {
+		ts = time.Now().Unix()
+	}
+
+	resolvedChatJID := chatJID
+	var targetSnippet string
+	if targetMsg, err := wc.GetMessageByID(targetID); err == nil {
+		if targetMsg.ChatJID != "" {
+			resolvedChatJID = targetMsg.ChatJID
+		}
+		targetSnippet = reactionTargetSnippet(targetMsg)
+	}
+
+	wc.upsertReactionDB(targetID, resolvedChatJID, senderJID, emoji, ts)
+	summary := wc.GetMessageReactionsSummary(targetID)
+
+	if isHistory {
+		return
+	}
+
+	// Emit live reaction update to QML (covering both resolved JID and PN/LID aliases)
+	wc.mu.RLock()
+	onReaction := wc.onReactionUpdate
+	onNotify := wc.onNotifyLomiri
+	viewingFn := wc.isViewingChat
+	wc.mu.RUnlock()
+
+	aliases := wc.resolveJIDAliases(evt.Info.Chat)
+	emitted := make(map[string]struct{})
+	if onReaction != nil {
+		for _, a := range append([]string{resolvedChatJID}, aliases...) {
+			if _, ok := emitted[a]; ok || a == "" {
+				continue
+			}
+			emitted[a] = struct{}{}
+			onReaction(ReactionUpdate{
+				ChatJID:   a,
+				MessageID: targetID,
+				Reactions: summary,
+			})
+		}
+	}
+
+	if emoji == "" {
+		return
+	}
+
+	preview := fmt.Sprintf("Zareagował(a) %s na wiadomość", emoji)
+	if targetSnippet != "" {
+		preview = fmt.Sprintf("Zareagował(a) %s na: %s", emoji, targetSnippet)
+	}
+
+	isViewing := viewingFn != nil && (viewingFn(resolvedChatJID) || viewingFn(chatJID))
+	chatName := ""
+	if !evt.Info.IsGroup {
+		chatName = wc.lookupBestNameForJID(wc.ctx, evt.Info.Chat)
+		if chatName == "" && !evt.Info.IsFromMe && evt.Info.PushName != "" {
+			chatName = evt.Info.PushName
+		}
+	}
+
+	shouldIncUnread := !evt.Info.IsFromMe && !isViewing
+	_ = wc.UpdateChatSummary(resolvedChatJID, chatName, preview, ts, shouldIncUnread)
+	wc.emitChatsUpdated()
+
+	if !evt.Info.IsFromMe && !isViewing && onNotify != nil {
+		title := chatName
+		if title == "" {
+			title = wc.ResolveContactName(resolvedChatJID)
+		}
+		if title == "" {
+			title = evt.Info.PushName
+		}
+		if title == "" {
+			title = evt.Info.Chat.User
+		}
+		onNotify(title, preview, resolvedChatJID, wc.TotalUnreadCount())
+	}
+}
+
+// SendReaction sends (or removes when emoji == "") a WhatsApp emoji reaction to targetMsgID.
+func (wc *WAClient) SendReaction(ctx context.Context, chatJIDStr, targetMsgID, emoji string) (ReactionUpdate, error) {
+	if wc.client == nil || !wc.client.IsConnected() {
+		return ReactionUpdate{}, errors.New("brak połączenia z serwerami WhatsApp")
+	}
+	if chatJIDStr == "" || targetMsgID == "" {
+		return ReactionUpdate{}, errors.New("nieprawidłowe parametry reakcji")
+	}
+
+	chatJID, err := types.ParseJID(chatJIDStr)
+	if err != nil {
+		return ReactionUpdate{}, err
+	}
+
+	senderJID := types.EmptyJID
+	if targetMsg, merr := wc.GetMessageByID(targetMsgID); merr == nil && !targetMsg.FromMe {
+		if targetMsg.Sender != "" {
+			if parsed, perr := types.ParseJID(targetMsg.Sender); perr == nil {
+				senderJID = parsed
+			}
+		}
+		if senderJID.IsEmpty() {
+			senderJID = chatJID
+		}
+	}
+
+	emoji = strings.TrimSpace(emoji)
+	msg := wc.client.BuildReaction(chatJID, senderJID, types.MessageID(targetMsgID), emoji)
+	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := wc.client.SendMessage(sctx, chatJID, msg); err != nil {
+		return ReactionUpdate{}, fmt.Errorf("nie udało się wysłać reakcji: %w", err)
+	}
+
+	wc.upsertReactionDB(targetMsgID, chatJIDStr, wc.OwnJIDString(), emoji, time.Now().Unix())
+	summary := wc.GetMessageReactionsSummary(targetMsgID)
+	upd := ReactionUpdate{
+		ChatJID:   chatJIDStr,
+		MessageID: targetMsgID,
+		Reactions: summary,
+	}
+
+	wc.mu.RLock()
+	onReaction := wc.onReactionUpdate
+	wc.mu.RUnlock()
+	if onReaction != nil {
+		onReaction(upd)
+	}
+	return upd, nil
 }

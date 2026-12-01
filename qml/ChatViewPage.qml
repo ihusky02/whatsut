@@ -18,6 +18,7 @@ Page {
     property string historyHint: ""
     property string pendingMediaType: "image"
     property var activeTransfer: null
+    property string reactionTargetMsgId: ""
 
     // Contact live presence state
     property bool contactOnline: false
@@ -85,6 +86,28 @@ Page {
                 messagesModel.setProperty(i, "receipt_status", status)
             }
         }
+    }
+
+    function applyReactionUpdate(reaction) {
+        if (!reaction || (reaction.chat_jid && reaction.chat_jid !== chatViewPage.chatJid)) return
+        var mid = reaction.message_id || ""
+        if (mid.length === 0) return
+        var rxText = reaction.reactions || ""
+        for (var i = 0; i < messagesModel.count; i++) {
+            var cur = messagesModel.get(i)
+            if (cur.id === mid) {
+                messagesModel.setProperty(i, "reactions", rxText)
+                return
+            }
+        }
+    }
+
+    function openReactionPicker(msgId) {
+        if (!msgId || msgId.indexOf("local-") === 0) return
+        reactionTargetMsgId = msgId
+        msgInput.focus = false
+        Qt.inputMethod.hide()
+        PopupUtils.open(reactionPickerComponent)
     }
 
     ListModel {
@@ -167,7 +190,7 @@ Page {
             if (existing[m.id] !== undefined) {
                 var idx = existing[m.id]
                 var cur = messagesModel.get(idx)
-                if (cur.media_status !== m.media_status || cur.local_path !== m.local_path || cur.text !== m.text || cur.receipt_status !== m.receipt_status) {
+                if (cur.media_status !== m.media_status || cur.local_path !== m.local_path || cur.text !== m.text || cur.receipt_status !== m.receipt_status || (cur.reactions || "") !== (m.reactions || "")) {
                     messagesModel.set(idx, m)
                 }
             } else if (m.timestamp <= firstTs) {
@@ -280,6 +303,7 @@ Page {
         onMediaUpdated: chatViewPage.upsertMessage(message)
         onPresenceUpdated: chatViewPage.applyPresence(presence)
         onReceiptUpdated: chatViewPage.applyReceiptUpdate(receipt)
+        onReactionUpdated: chatViewPage.applyReactionUpdate(reaction)
         onHistorySynced: {
             if (!chatJids || chatJids.length === 0 || chatJids.indexOf(chatViewPage.chatJid) !== -1) {
                 chatViewPage.historyHint = ""
@@ -387,10 +411,11 @@ Page {
 
             delegate: Item {
                 width: msgListView.width
-                height: bubble.height + units.gu(0.5)
+                height: bubble.height + (hasReactions ? units.gu(2.4) : units.gu(0.5))
 
                 readonly property bool isMine: model.from_me === true
                 readonly property bool hasMedia: (model.media_type || "") !== ""
+                readonly property bool hasReactions: (model.reactions || "").length > 0
 
                 Rectangle {
                     id: bubble
@@ -400,6 +425,16 @@ Page {
                     color: isMine ? root.waBubbleOut : root.waBubbleIn
                     anchors.right: isMine ? parent.right : undefined
                     anchors.left: isMine ? undefined : parent.left
+
+                    MouseArea {
+                        anchors.fill: parent
+                        z: -1
+                        onClicked: {
+                            msgInput.focus = false
+                            Qt.inputMethod.hide()
+                        }
+                        onPressAndHold: chatViewPage.openReactionPicker(model.id)
+                    }
 
                     Column {
                         id: contentCol
@@ -518,6 +553,7 @@ Page {
                                             WhatsutBridge.openLocalFile(model.local_path)
                                         }
                                     }
+                                    onPressAndHold: chatViewPage.openReactionPicker(model.id)
                                 }
                             }
                         }
@@ -569,6 +605,39 @@ Page {
                                 border.width: (model.receipt_status || "SENT") === "SENT" ? units.dp(1) : 0
                                 border.color: "#8E8E8E"
                             }
+                        }
+                    }
+
+                    // Emoji reaction pill badge on bottom corner of the bubble
+                    Rectangle {
+                        visible: hasReactions
+                        anchors {
+                            top: parent.bottom
+                            topMargin: -units.gu(1.1)
+                            right: isMine ? parent.right : undefined
+                            rightMargin: isMine ? units.gu(0.8) : 0
+                            left: isMine ? undefined : parent.left
+                            leftMargin: isMine ? 0 : units.gu(0.8)
+                        }
+                        width: Math.max(units.gu(3.4), reactionLbl.implicitWidth + units.gu(1.4))
+                        height: units.gu(2.8)
+                        radius: height / 2
+                        color: "#FFFFFF"
+                        border.width: units.dp(1)
+                        border.color: "#D0D0D0"
+                        z: 2
+
+                        Label {
+                            id: reactionLbl
+                            anchors.centerIn: parent
+                            fontSize: "small"
+                            color: "#111111"
+                            text: model.reactions || ""
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: chatViewPage.openReactionPicker(model.id)
                         }
                     }
                 }
@@ -628,6 +697,55 @@ Page {
                         "text": txt
                     })
                 }
+            }
+        }
+    }
+
+    // Quick emoji reaction picker (opened via long-press on a bubble or tapping a reaction badge)
+    Component {
+        id: reactionPickerComponent
+        Dialog {
+            id: reactionDialog
+            title: i18n.tr("Zareaguj na wiadomość")
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: units.gu(0.5)
+
+                Repeater {
+                    model: ["👍", "❤️", "😂", "😮", "😢", "🙏"]
+                    Button {
+                        width: units.gu(4.4)
+                        height: units.gu(4.6)
+                        color: "#F0F0F0"
+                        text: modelData
+                        onClicked: {
+                            WhatsutBridge.call("send_reaction", {
+                                "jid": chatViewPage.chatJid,
+                                "message_id": chatViewPage.reactionTargetMsgId,
+                                "emoji": modelData
+                            })
+                            PopupUtils.close(reactionDialog)
+                        }
+                    }
+                }
+            }
+
+            Button {
+                text: i18n.tr("Usuń moją reakcję")
+                onClicked: {
+                    WhatsutBridge.call("send_reaction", {
+                        "jid": chatViewPage.chatJid,
+                        "message_id": chatViewPage.reactionTargetMsgId,
+                        "emoji": ""
+                    })
+                    PopupUtils.close(reactionDialog)
+                }
+            }
+
+            Button {
+                text: i18n.tr("Anuluj")
+                onClicked: PopupUtils.close(reactionDialog)
             }
         }
     }
