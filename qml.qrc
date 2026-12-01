@@ -5,6 +5,7 @@
         <file>qml/ChatListPage.qml</file>
         <file>qml/ChatViewPage.qml</file>
         <file>qml/SettingsPage.qml</file>
+        <file>qml/CallOverlay.qml</file>
         <file>assets/logo.svg</file>
     </qresource>
 </RCC>

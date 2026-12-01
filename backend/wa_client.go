@@ -15,6 +15,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -31,23 +32,46 @@ type ChatSummary struct {
 	UnreadCount   int    `json:"unread_count"`
 }
 
+const (
+	ReceiptStatusSent      = "SENT"
+	ReceiptStatusDelivered = "DELIVERED"
+	ReceiptStatusRead      = "READ"
+)
+
 // StoredMessage represents a single chat message with optional media metadata.
 type StoredMessage struct {
-	ID           string `json:"id"`
-	OldID        string `json:"old_id,omitempty"`
-	ChatJID      string `json:"chat_jid"`
-	Sender       string `json:"sender"`
-	SenderName   string `json:"sender_name"`
-	FromMe       bool   `json:"from_me"`
-	Timestamp    int64  `json:"timestamp"`
-	Text         string `json:"text"`
-	MediaType    string `json:"media_type"`
-	MimeType     string `json:"mime_type"`
-	FileName     string `json:"file_name"`
-	FileSize     uint64 `json:"file_size"`
-	ThumbnailB64 string `json:"thumbnail_b64"`
-	MediaStatus  string `json:"media_status"`
-	LocalPath    string `json:"local_path"`
+	ID            string `json:"id"`
+	OldID         string `json:"old_id,omitempty"`
+	ChatJID       string `json:"chat_jid"`
+	Sender        string `json:"sender"`
+	SenderName    string `json:"sender_name"`
+	FromMe        bool   `json:"from_me"`
+	Timestamp     int64  `json:"timestamp"`
+	Text          string `json:"text"`
+	MediaType     string `json:"media_type"`
+	MimeType      string `json:"mime_type"`
+	FileName      string `json:"file_name"`
+	FileSize      uint64 `json:"file_size"`
+	ThumbnailB64  string `json:"thumbnail_b64"`
+	MediaStatus   string `json:"media_status"`
+	LocalPath     string `json:"local_path"`
+	ReceiptStatus string `json:"receipt_status"`
+}
+
+// ContactPresence represents live online/last-seen/typing state for a 1-on-1 contact.
+type ContactPresence struct {
+	JID       string `json:"jid"`
+	Online    bool   `json:"online"`
+	LastSeen  int64  `json:"last_seen"`
+	ChatState string `json:"chat_state"` // "", "composing", "recording"
+	Known     bool   `json:"known"`
+}
+
+// ReceiptUpdate notifies the QML UI that outgoing messages reached DELIVERED or READ.
+type ReceiptUpdate struct {
+	ChatJID    string   `json:"chat_jid"`
+	MessageIDs []string `json:"message_ids"`
+	Status     string   `json:"status"`
 }
 
 // DaemonStatus is sent to the QML UI on startup and whenever connection/network changes.
@@ -67,19 +91,25 @@ type WAClient struct {
 	appDB        *sql.DB
 	netMon       *NetworkMonitor
 	mediaMgr     *MediaManager
+	callMgr      *CallManager
 	reconnecting bool
 	loggedOut    bool
 	qrReadyCh    chan struct{}
 
-	onStatusChange  func(DaemonStatus)
-	onNewMessage    func(StoredMessage)
-	onChatsUpdated  func()
-	onHistorySynced func(chatJIDs []string)
-	onPairSuccess   func(jid string)
-	onPairError     func(msg string)
-	onNotifyLomiri  func(title, body, chatJID string, unreadTotal int)
-	onMarkRead      func(chatJID string, unreadTotal int)
-	isViewingChat   func(chatJID string) bool
+	presenceMu  sync.RWMutex
+	presenceMap map[string]ContactPresence
+
+	onStatusChange   func(DaemonStatus)
+	onNewMessage     func(StoredMessage)
+	onChatsUpdated   func()
+	onHistorySynced  func(chatJIDs []string)
+	onPairSuccess    func(jid string)
+	onPairError      func(msg string)
+	onNotifyLomiri   func(title, body, chatJID string, unreadTotal int)
+	onMarkRead       func(chatJID string, unreadTotal int)
+	onPresenceUpdate func(ContactPresence)
+	onReceiptUpdate  func(ReceiptUpdate)
+	isViewingChat    func(chatJID string) bool
 }
 
 func InitAppDB(dbPath string) (*sql.DB, error) {
@@ -113,7 +143,8 @@ func InitAppDB(dbPath string) (*sql.DB, error) {
 		file_enc_sha256 BLOB,
 		thumbnail_b64 TEXT NOT NULL DEFAULT '',
 		media_status TEXT NOT NULL DEFAULT 'NONE',
-		local_path TEXT NOT NULL DEFAULT ''
+		local_path TEXT NOT NULL DEFAULT '',
+		receipt_status TEXT NOT NULL DEFAULT 'SENT'
 	);
 	CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_jid, timestamp DESC);
 	CREATE INDEX IF NOT EXISTS idx_messages_media_status ON messages(media_status);
@@ -127,6 +158,8 @@ func InitAppDB(dbPath string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	// Migrate pre-0.1.4 databases that lack receipt_status
+	_, _ = db.Exec(`ALTER TABLE messages ADD COLUMN receipt_status TEXT NOT NULL DEFAULT 'SENT'`)
 	return db, nil
 }
 
@@ -149,18 +182,35 @@ func NewWAClient(ctx context.Context, sessionDBPath string, appDB *sql.DB, netMo
 	client := whatsmeow.NewClient(deviceStore, clientLog)
 
 	wc := &WAClient{
-		ctx:       cctx,
-		cancel:    cancel,
-		client:    client,
-		container: container,
-		appDB:     appDB,
-		netMon:    netMon,
-		mediaMgr:  mediaMgr,
+		ctx:         cctx,
+		cancel:      cancel,
+		client:      client,
+		container:   container,
+		appDB:       appDB,
+		netMon:      netMon,
+		mediaMgr:    mediaMgr,
+		presenceMap: make(map[string]ContactPresence),
 	}
 
 	client.AddEventHandler(wc.handleEvent)
 	mediaMgr.SetWAClient(wc)
 	return wc, nil
+}
+
+func (wc *WAClient) SetCallManager(cm *CallManager) {
+	wc.mu.Lock()
+	wc.callMgr = cm
+	wc.mu.Unlock()
+}
+
+func (wc *WAClient) SetRealtimeCallbacks(
+	onPresence func(ContactPresence),
+	onReceipt func(ReceiptUpdate),
+) {
+	wc.mu.Lock()
+	wc.onPresenceUpdate = onPresence
+	wc.onReceiptUpdate = onReceipt
+	wc.mu.Unlock()
 }
 
 func (wc *WAClient) SetCallbacks(
@@ -377,6 +427,7 @@ func (wc *WAClient) handleEvent(rawEvt interface{}) {
 	case *events.Connected:
 		log.Printf("[wa] connected to WhatsApp")
 		wc.emitStatus()
+		go wc.SetOwnPresence(wc.ctx, true)
 		go wc.SyncAllNames(wc.ctx)
 		if wc.netMon.IsWiFi() {
 			go wc.mediaMgr.FlushWiFiQueue(wc.ctx)
@@ -455,10 +506,35 @@ func (wc *WAClient) handleEvent(rawEvt interface{}) {
 		go wc.SyncAllNames(wc.ctx)
 
 	case *events.Message:
-		wc.processIncomingMessage(evt, false)
+		wc.processIncomingMessage(evt, false, "")
 
 	case *events.HistorySync:
 		wc.handleHistorySync(evt)
+
+	case *events.Presence:
+		wc.handlePresenceEvent(evt)
+
+	case *events.ChatPresence:
+		wc.handleChatPresenceEvent(evt)
+
+	case *events.Receipt:
+		wc.handleReceiptEvent(evt)
+
+	case *events.CallOffer:
+		wc.mu.RLock()
+		cm := wc.callMgr
+		wc.mu.RUnlock()
+		if cm != nil {
+			cm.HandleNativeCallOffer(evt)
+		}
+
+	case *events.CallTerminate:
+		wc.mu.RLock()
+		cm := wc.callMgr
+		wc.mu.RUnlock()
+		if cm != nil {
+			cm.HandleNativeCallTerminate(evt)
+		}
 	}
 }
 
@@ -602,7 +678,7 @@ func (wc *WAClient) updateChatNameOnly(jid, newName string, forceOverwrite bool)
 	return n > 0
 }
 
-func (wc *WAClient) processIncomingMessage(evt *events.Message, isHistory bool) {
+func (wc *WAClient) processIncomingMessage(evt *events.Message, isHistory bool, initialReceiptStatus string) {
 	if evt == nil || evt.Message == nil {
 		return
 	}
@@ -623,6 +699,20 @@ func (wc *WAClient) processIncomingMessage(evt *events.Message, isHistory bool) 
 	}
 
 	text := extractTextFromMessage(innerMsg)
+
+	// Intercept WhatsUT P2P audio call signaling frames so they never clutter the chat UI
+	if text != "" && isWhatsUTCallSignal(text) {
+		if !isHistory {
+			wc.mu.RLock()
+			cm := wc.callMgr
+			wc.mu.RUnlock()
+			if cm != nil {
+				cm.HandleIncomingSignal(evt, text)
+			}
+		}
+		return
+	}
+
 	mediaMeta, caption := ExtractIncomingMedia(evt.Info.ID, innerMsg)
 	if text == "" && caption != "" {
 		text = caption
@@ -636,15 +726,21 @@ func (wc *WAClient) processIncomingMessage(evt *events.Message, isHistory bool) 
 		ts = time.Now().Unix()
 	}
 
+	receiptStatus := initialReceiptStatus
+	if receiptStatus == "" {
+		receiptStatus = ReceiptStatusSent
+	}
+
 	stored := StoredMessage{
-		ID:          evt.Info.ID,
-		ChatJID:     chatJID,
-		Sender:      senderJID,
-		SenderName:  senderName,
-		FromMe:      evt.Info.IsFromMe,
-		Timestamp:   ts,
-		Text:        text,
-		MediaStatus: MediaStatusNone,
+		ID:            evt.Info.ID,
+		ChatJID:       chatJID,
+		Sender:        senderJID,
+		SenderName:    senderName,
+		FromMe:        evt.Info.IsFromMe,
+		Timestamp:     ts,
+		Text:          text,
+		MediaStatus:   MediaStatusNone,
+		ReceiptStatus: receiptStatus,
 	}
 	if mediaMeta != nil {
 		stored.MediaType = mediaMeta.MediaType
@@ -842,7 +938,7 @@ func (wc *WAClient) importHistoryData(data *waHistorySync.HistorySync, mobileRec
 					continue
 				}
 			}
-			wc.processIncomingMessage(parsed, true)
+			wc.processIncomingMessage(parsed, true, webMsgStatusToReceipt(webMsg.GetStatus()))
 		}
 	}
 
@@ -925,13 +1021,14 @@ func (wc *WAClient) SendText(ctx context.Context, chatJIDStr, text string) (Stor
 	}
 
 	stored := StoredMessage{
-		ID:          resp.ID,
-		ChatJID:     targetJID.ToNonAD().String(),
-		Sender:      wc.OwnJIDString(),
-		FromMe:      true,
-		Timestamp:   resp.Timestamp.Unix(),
-		Text:        text,
-		MediaStatus: MediaStatusNone,
+		ID:            resp.ID,
+		ChatJID:       targetJID.ToNonAD().String(),
+		Sender:        wc.OwnJIDString(),
+		FromMe:        true,
+		Timestamp:     resp.Timestamp.Unix(),
+		Text:          text,
+		MediaStatus:   MediaStatusNone,
+		ReceiptStatus: ReceiptStatusSent,
 	}
 	if err := wc.SaveMessage(stored, nil); err != nil {
 		return StoredMessage{}, err
@@ -973,6 +1070,37 @@ func (wc *WAClient) StartChat(rawPhone, displayName string) (ChatSummary, error)
 }
 
 func (wc *WAClient) MarkRead(ctx context.Context, chatJIDStr string) error {
+	// Fetch recent incoming message IDs in this chat to send WhatsApp read receipts
+	var unreadIDs []types.MessageID
+	var senderJIDStr string
+	if wc.client != nil && wc.client.IsConnected() {
+		var unreadCount int
+		_ = wc.appDB.QueryRow(`SELECT unread_count FROM chats WHERE jid = ?`, chatJIDStr).Scan(&unreadCount)
+		limit := unreadCount
+		if limit <= 0 {
+			limit = 5
+		}
+		if limit > 30 {
+			limit = 30
+		}
+		rows, qerr := wc.appDB.Query(`
+			SELECT id, sender FROM messages
+			WHERE chat_jid = ? AND from_me = 0 AND id NOT LIKE 'local-%'
+			ORDER BY timestamp DESC LIMIT ?`, chatJIDStr, limit)
+		if qerr == nil {
+			for rows.Next() {
+				var id, s string
+				if err := rows.Scan(&id, &s); err == nil && id != "" {
+					unreadIDs = append(unreadIDs, types.MessageID(id))
+					if senderJIDStr == "" {
+						senderJIDStr = s
+					}
+				}
+			}
+			rows.Close()
+		}
+	}
+
 	_, err := wc.appDB.Exec(`UPDATE chats SET unread_count = 0 WHERE jid = ?`, chatJIDStr)
 	if err != nil {
 		return err
@@ -983,6 +1111,24 @@ func (wc *WAClient) MarkRead(ctx context.Context, chatJIDStr string) error {
 	wc.mu.RUnlock()
 	if cb != nil {
 		cb(chatJIDStr, wc.TotalUnreadCount())
+	}
+
+	if len(unreadIDs) > 0 && wc.client != nil && wc.client.IsConnected() {
+		if chatJID, perr := types.ParseJID(chatJIDStr); perr == nil {
+			senderJID := chatJID
+			if senderJIDStr != "" {
+				if parsedSender, serr := types.ParseJID(senderJIDStr); serr == nil {
+					senderJID = parsedSender
+				}
+			}
+			go func() {
+				rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := wc.client.MarkRead(rctx, unreadIDs, time.Now(), chatJID, senderJID); err != nil {
+					log.Printf("[wa] MarkRead receipt error for %s: %v", chatJIDStr, err)
+				}
+			}()
+		}
 	}
 	return nil
 }
@@ -1020,17 +1166,21 @@ func (wc *WAClient) SaveMessage(m StoredMessage, media *MediaMetadata) error {
 	if m.FromMe {
 		fromMeInt = 1
 	}
+	receiptStatus := m.ReceiptStatus
+	if receiptStatus == "" {
+		receiptStatus = ReceiptStatusSent
+	}
 	_, err := wc.appDB.Exec(`
 		INSERT OR IGNORE INTO messages (
 			id, chat_jid, sender, sender_name, from_me, timestamp, text,
 			media_type, mime_type, file_name, file_size,
 			direct_path, media_key, file_sha256, file_enc_sha256,
-			thumbnail_b64, media_status, local_path
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			thumbnail_b64, media_status, local_path, receipt_status
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.ChatJID, m.Sender, m.SenderName, fromMeInt, m.Timestamp, m.Text,
 		m.MediaType, m.MimeType, m.FileName, m.FileSize,
 		directPath, mediaKey, fileSHA, fileEncSHA,
-		m.ThumbnailB64, m.MediaStatus, m.LocalPath,
+		m.ThumbnailB64, m.MediaStatus, m.LocalPath, receiptStatus,
 	)
 	return err
 }
@@ -1099,11 +1249,11 @@ func (wc *WAClient) GetMessages(chatJID string, limit, offset int) ([]StoredMess
 	rows, err := wc.appDB.Query(`
 		SELECT id, chat_jid, sender, sender_name, from_me, timestamp, text,
 		       media_type, mime_type, file_name, file_size,
-		       thumbnail_b64, media_status, local_path
+		       thumbnail_b64, media_status, local_path, receipt_status
 		FROM (
 			SELECT id, chat_jid, sender, sender_name, from_me, timestamp, text,
 			       media_type, mime_type, file_name, file_size,
-			       thumbnail_b64, media_status, local_path
+			       thumbnail_b64, media_status, local_path, receipt_status
 			FROM messages
 			WHERE chat_jid = ?
 			ORDER BY timestamp DESC
@@ -1122,9 +1272,12 @@ func (wc *WAClient) GetMessages(chatJID string, limit, offset int) ([]StoredMess
 		if err := rows.Scan(
 			&m.ID, &m.ChatJID, &m.Sender, &m.SenderName, &fromMeInt, &m.Timestamp, &m.Text,
 			&m.MediaType, &m.MimeType, &m.FileName, &m.FileSize,
-			&m.ThumbnailB64, &m.MediaStatus, &m.LocalPath,
+			&m.ThumbnailB64, &m.MediaStatus, &m.LocalPath, &m.ReceiptStatus,
 		); err == nil {
 			m.FromMe = fromMeInt == 1
+			if m.ReceiptStatus == "" {
+				m.ReceiptStatus = ReceiptStatusSent
+			}
 			msgs = append(msgs, m)
 		}
 	}
@@ -1135,16 +1288,19 @@ func (wc *WAClient) GetMessageByID(msgID string) (StoredMessage, error) {
 	row := wc.appDB.QueryRow(`
 		SELECT id, chat_jid, sender, sender_name, from_me, timestamp, text,
 		       media_type, mime_type, file_name, file_size,
-		       thumbnail_b64, media_status, local_path
+		       thumbnail_b64, media_status, local_path, receipt_status
 		FROM messages WHERE id = ?`, msgID)
 	var m StoredMessage
 	var fromMeInt int
 	err := row.Scan(
 		&m.ID, &m.ChatJID, &m.Sender, &m.SenderName, &fromMeInt, &m.Timestamp, &m.Text,
 		&m.MediaType, &m.MimeType, &m.FileName, &m.FileSize,
-		&m.ThumbnailB64, &m.MediaStatus, &m.LocalPath,
+		&m.ThumbnailB64, &m.MediaStatus, &m.LocalPath, &m.ReceiptStatus,
 	)
 	m.FromMe = fromMeInt == 1
+	if m.ReceiptStatus == "" {
+		m.ReceiptStatus = ReceiptStatusSent
+	}
 	return m, err
 }
 
@@ -1290,4 +1446,411 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+func webMsgStatusToReceipt(st waWeb.WebMessageInfo_Status) string {
+	switch st {
+	case waWeb.WebMessageInfo_READ, waWeb.WebMessageInfo_PLAYED:
+		return ReceiptStatusRead
+	case waWeb.WebMessageInfo_DELIVERY_ACK:
+		return ReceiptStatusDelivered
+	default:
+		return ReceiptStatusSent
+	}
+}
+
+func receiptRank(status string) int {
+	switch status {
+	case ReceiptStatusRead:
+		return 3
+	case ReceiptStatusDelivered:
+		return 2
+	default:
+		return 1
+	}
+}
+
+// resolveJIDAliases returns chatJIDStr plus any mapped PN/LID counterpart.
+func (wc *WAClient) resolveJIDAliases(jid types.JID) []string {
+	primary := jid.ToNonAD().String()
+	aliases := []string{primary}
+	if wc.client == nil || wc.client.Store == nil || wc.client.Store.LIDs == nil {
+		return aliases
+	}
+	if jid.Server == types.DefaultUserServer {
+		if lid, err := wc.client.Store.LIDs.GetLIDForPN(wc.ctx, jid.ToNonAD()); err == nil && !lid.IsEmpty() {
+			s := lid.ToNonAD().String()
+			if s != primary {
+				aliases = append(aliases, s)
+			}
+		}
+	} else if jid.Server == types.HiddenUserServer {
+		if pn, err := wc.client.Store.LIDs.GetPNForLID(wc.ctx, jid.ToNonAD()); err == nil && !pn.IsEmpty() {
+			s := pn.ToNonAD().String()
+			if s != primary {
+				aliases = append(aliases, s)
+			}
+		}
+	}
+	return aliases
+}
+
+// SetOwnPresence announces available/unavailable presence to WhatsApp servers.
+func (wc *WAClient) SetOwnPresence(ctx context.Context, available bool) {
+	if wc.client == nil || !wc.client.IsConnected() {
+		return
+	}
+	if wc.client.Store != nil && len(wc.client.Store.PushName) == 0 {
+		return
+	}
+	state := types.PresenceUnavailable
+	if available {
+		state = types.PresenceAvailable
+	}
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := wc.client.SendPresence(pctx, state); err != nil {
+		log.Printf("[wa] SendPresence(%s) failed: %v", state, err)
+	}
+}
+
+// SubscribePresence asks WhatsApp servers for online / last-seen updates for a 1-on-1 contact.
+func (wc *WAClient) SubscribePresence(ctx context.Context, chatJIDStr string) error {
+	if wc.client == nil || !wc.client.IsConnected() || chatJIDStr == "" {
+		return nil
+	}
+	jid, err := types.ParseJID(chatJIDStr)
+	if err != nil {
+		return err
+	}
+	if jid.Server == types.GroupServer || jid.Server == types.BroadcastServer || jid.Server == types.NewsletterServer {
+		return nil
+	}
+
+	wc.SetOwnPresence(ctx, true)
+
+	// Subscribe to the target JID and, if it's a @lid, also try its @s.whatsapp.net PN JID
+	targets := []types.JID{jid.ToNonAD()}
+	if wc.client.Store != nil && wc.client.Store.LIDs != nil {
+		if jid.Server == types.HiddenUserServer {
+			if pn, perr := wc.client.Store.LIDs.GetPNForLID(ctx, jid.ToNonAD()); perr == nil && !pn.IsEmpty() {
+				targets = append(targets, pn.ToNonAD())
+			}
+		}
+	}
+	for _, t := range targets {
+		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if serr := wc.client.SubscribePresence(sctx, t); serr != nil {
+			log.Printf("[wa] SubscribePresence(%s) error: %v", t.String(), serr)
+		}
+		cancel()
+	}
+	return nil
+}
+
+// GetPresence returns the latest known online / last-seen / typing state for chatJIDStr.
+func (wc *WAClient) GetPresence(chatJIDStr string) ContactPresence {
+	if chatJIDStr == "" {
+		return ContactPresence{}
+	}
+	wc.presenceMu.RLock()
+	if p, ok := wc.presenceMap[chatJIDStr]; ok {
+		wc.presenceMu.RUnlock()
+		p.JID = chatJIDStr
+		return p
+	}
+	wc.presenceMu.RUnlock()
+
+	if parsed, err := types.ParseJID(chatJIDStr); err == nil {
+		for _, alias := range wc.resolveJIDAliases(parsed) {
+			wc.presenceMu.RLock()
+			p, ok := wc.presenceMap[alias]
+			wc.presenceMu.RUnlock()
+			if ok {
+				p.JID = chatJIDStr
+				return p
+			}
+		}
+	}
+	return ContactPresence{JID: chatJIDStr}
+}
+
+func (wc *WAClient) handlePresenceEvent(evt *events.Presence) {
+	if evt == nil || evt.From.IsEmpty() {
+		return
+	}
+	aliases := wc.resolveJIDAliases(evt.From)
+
+	wc.presenceMu.Lock()
+	var prev ContactPresence
+	for _, a := range aliases {
+		if p, ok := wc.presenceMap[a]; ok {
+			prev = p
+			break
+		}
+	}
+
+	online := !evt.Unavailable
+	lastSeen := prev.LastSeen
+	if !evt.LastSeen.IsZero() && evt.LastSeen.Unix() > 0 {
+		lastSeen = evt.LastSeen.Unix()
+	} else if !online && prev.Online {
+		// Contact just transitioned from online -> offline without an explicit last= attribute
+		lastSeen = time.Now().Unix()
+	}
+
+	chatState := prev.ChatState
+	if !online {
+		chatState = ""
+	}
+
+	updated := ContactPresence{
+		JID:       aliases[0],
+		Online:    online,
+		LastSeen:  lastSeen,
+		ChatState: chatState,
+		Known:     online || lastSeen > 0,
+	}
+	for _, a := range aliases {
+		cp := updated
+		cp.JID = a
+		wc.presenceMap[a] = cp
+	}
+	wc.presenceMu.Unlock()
+
+	wc.mu.RLock()
+	cb := wc.onPresenceUpdate
+	wc.mu.RUnlock()
+	if cb != nil {
+		for _, a := range aliases {
+			cp := updated
+			cp.JID = a
+			cb(cp)
+		}
+	}
+}
+
+func (wc *WAClient) handleChatPresenceEvent(evt *events.ChatPresence) {
+	if evt == nil || evt.Chat.IsEmpty() || evt.IsGroup {
+		return
+	}
+	aliases := wc.resolveJIDAliases(evt.Chat)
+
+	stateStr := ""
+	if evt.State == types.ChatPresenceComposing {
+		if evt.Media == types.ChatPresenceMediaAudio {
+			stateStr = "recording"
+		} else {
+			stateStr = "composing"
+		}
+	}
+
+	wc.presenceMu.Lock()
+	var prev ContactPresence
+	for _, a := range aliases {
+		if p, ok := wc.presenceMap[a]; ok {
+			prev = p
+			break
+		}
+	}
+	updated := prev
+	updated.JID = aliases[0]
+	updated.ChatState = stateStr
+	if stateStr != "" {
+		updated.Online = true
+		updated.Known = true
+	}
+	for _, a := range aliases {
+		cp := updated
+		cp.JID = a
+		wc.presenceMap[a] = cp
+	}
+	wc.presenceMu.Unlock()
+
+	wc.mu.RLock()
+	cb := wc.onPresenceUpdate
+	wc.mu.RUnlock()
+	if cb != nil {
+		for _, a := range aliases {
+			cp := updated
+			cp.JID = a
+			cb(cp)
+		}
+	}
+}
+
+func (wc *WAClient) handleReceiptEvent(evt *events.Receipt) {
+	if evt == nil {
+		return
+	}
+
+	// Our own other device read incoming messages -> clear local unread counter
+	if evt.Type == types.ReceiptTypeReadSelf || evt.Type == types.ReceiptTypePlayedSelf {
+		for _, alias := range wc.resolveJIDAliases(evt.Chat) {
+			_, _ = wc.appDB.Exec(`UPDATE chats SET unread_count = 0 WHERE jid = ?`, alias)
+		}
+		wc.emitChatsUpdated()
+		return
+	}
+
+	var newStatus string
+	switch evt.Type {
+	case types.ReceiptTypeDelivered:
+		newStatus = ReceiptStatusDelivered
+	case types.ReceiptTypeRead, types.ReceiptTypePlayed:
+		newStatus = ReceiptStatusRead
+	default:
+		return
+	}
+
+	newRank := receiptRank(newStatus)
+	updatedIDs := make([]string, 0, len(evt.MessageIDs))
+	var maxTS int64
+
+	for _, mid := range evt.MessageIDs {
+		idStr := string(mid)
+		if idStr == "" {
+			continue
+		}
+		var curStatus string
+		var ts int64
+		err := wc.appDB.QueryRow(`SELECT receipt_status, timestamp FROM messages WHERE id = ?`, idStr).Scan(&curStatus, &ts)
+		if err != nil {
+			continue
+		}
+		if ts > maxTS {
+			maxTS = ts
+		}
+		if receiptRank(curStatus) < newRank {
+			if _, uerr := wc.appDB.Exec(`UPDATE messages SET receipt_status = ? WHERE id = ?`, newStatus, idStr); uerr == nil {
+				updatedIDs = append(updatedIDs, idStr)
+			}
+		}
+	}
+
+	// In 1-on-1 chats, reading a message implies all earlier outgoing messages were also read
+	aliases := wc.resolveJIDAliases(evt.Chat)
+	if !evt.IsGroup && newStatus == ReceiptStatusRead && maxTS > 0 {
+		for _, alias := range aliases {
+			rows, qerr := wc.appDB.Query(`
+				SELECT id FROM messages
+				WHERE chat_jid = ? AND from_me = 1 AND timestamp <= ? AND receipt_status != 'READ'`,
+				alias, maxTS)
+			if qerr == nil {
+				var olderIDs []string
+				for rows.Next() {
+					var oid string
+					if rows.Scan(&oid) == nil {
+						olderIDs = append(olderIDs, oid)
+					}
+				}
+				rows.Close()
+				for _, oid := range olderIDs {
+					if _, uerr := wc.appDB.Exec(`UPDATE messages SET receipt_status = 'READ' WHERE id = ?`, oid); uerr == nil {
+						updatedIDs = append(updatedIDs, oid)
+					}
+				}
+			}
+		}
+	}
+
+	if len(updatedIDs) == 0 {
+		return
+	}
+
+	wc.mu.RLock()
+	cb := wc.onReceiptUpdate
+	wc.mu.RUnlock()
+	if cb != nil {
+		for _, alias := range aliases {
+			cb(ReceiptUpdate{
+				ChatJID:    alias,
+				MessageIDs: updatedIDs,
+				Status:     newStatus,
+			})
+		}
+	}
+}
+
+// SendRawCallSignal sends an E2EE WhatsApp signaling text frame used by WhatsUT-to-WhatsUT calls.
+func (wc *WAClient) SendRawCallSignal(ctx context.Context, chatJIDStr, payload string) error {
+	if wc.client == nil || !wc.client.IsConnected() {
+		return errors.New("brak połączenia z serwerami WhatsApp")
+	}
+	targetJID, err := types.ParseJID(chatJIDStr)
+	if err != nil {
+		return err
+	}
+	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err = wc.client.SendMessage(sctx, targetJID, &waE2E.Message{
+		Conversation: proto.String(payload),
+	})
+	return err
+}
+
+// RejectNativeCall rejects an incoming call from official WhatsApp.
+func (wc *WAClient) RejectNativeCall(ctx context.Context, callFromStr, callID string) error {
+	if wc.client == nil || !wc.client.IsConnected() {
+		return errors.New("brak połączenia z serwerami WhatsApp")
+	}
+	fromJID, err := types.ParseJID(callFromStr)
+	if err != nil {
+		return err
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return wc.client.RejectCall(rctx, fromJID, callID)
+}
+
+// ResolveContactName returns the best human-readable name for a chat JID.
+func (wc *WAClient) ResolveContactName(chatJIDStr string) string {
+	var name string
+	if err := wc.appDB.QueryRow(`SELECT name FROM chats WHERE jid = ?`, chatJIDStr).Scan(&name); err == nil && name != "" && !isFallbackName(name, chatJIDStr) {
+		return name
+	}
+	if parsed, err := types.ParseJID(chatJIDStr); err == nil {
+		if n := wc.lookupBestNameForJID(wc.ctx, parsed); n != "" {
+			return n
+		}
+		if parsed.User != "" {
+			return "+" + parsed.User
+		}
+	}
+	return chatJIDStr
+}
+
+// LogLocalCallMessage inserts a clean human-readable call history entry into local SQLite & emits it to UI.
+func (wc *WAClient) LogLocalCallMessage(chatJIDStr, text string, fromMe bool) {
+	if chatJIDStr == "" || text == "" {
+		return
+	}
+	now := time.Now().Unix()
+	sender := chatJIDStr
+	if fromMe {
+		sender = wc.OwnJIDString()
+	}
+	stored := StoredMessage{
+		ID:            fmt.Sprintf("local-call-%d", time.Now().UnixNano()),
+		ChatJID:       chatJIDStr,
+		Sender:        sender,
+		SenderName:    wc.ResolveContactName(chatJIDStr),
+		FromMe:        fromMe,
+		Timestamp:     now,
+		Text:          text,
+		MediaStatus:   MediaStatusNone,
+		ReceiptStatus: ReceiptStatusRead,
+	}
+	if err := wc.SaveMessage(stored, nil); err != nil {
+		log.Printf("[wa] failed to save local call log: %v", err)
+		return
+	}
+	_ = wc.UpdateChatSummary(chatJIDStr, "", text, now, false)
+
+	wc.mu.RLock()
+	onMsg := wc.onNewMessage
+	wc.mu.RUnlock()
+	if onMsg != nil {
+		onMsg(stored)
+	}
 }

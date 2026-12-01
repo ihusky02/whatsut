@@ -203,6 +203,12 @@ void IpcBridge::handleJsonLine(const QByteArray &line)
             emit pairingSuccess(params.value(QStringLiteral("jid")).toString());
         } else if (method == QStringLiteral("pairing_error")) {
             emit pairingError(params.value(QStringLiteral("message")).toString());
+        } else if (method == QStringLiteral("presence_updated")) {
+            emit presenceUpdated(params);
+        } else if (method == QStringLiteral("receipt_updated")) {
+            emit receiptUpdated(params);
+        } else if (method == QStringLiteral("call_state_changed")) {
+            emit callStateChanged(params);
         }
         return;
     }

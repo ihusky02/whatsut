@@ -98,6 +98,14 @@ MainView {
         }
     }
 
+    CallOverlay {
+        id: callOverlay
+    }
+
+    function showCallToast(msg) {
+        callOverlay.showErrorToast(msg)
+    }
+
     Connections {
         target: Qt.application
         onStateChanged: root.pushAppStateToDaemon()
@@ -118,6 +126,9 @@ MainView {
         }
         onPairingSuccess: {
             routeByAuthState()
+        }
+        onCallStateChanged: {
+            callOverlay.applyState(callState)
         }
     }
 
