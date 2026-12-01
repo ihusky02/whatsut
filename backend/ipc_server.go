@@ -61,6 +61,7 @@ type IPCServer struct {
 	listener   net.Listener
 	wa         *WAClient
 	media      *MediaManager
+	calls      *CallManager
 
 	mu            sync.RWMutex
 	clients       map[*ipcClient]struct{}
@@ -68,11 +69,12 @@ type IPCServer struct {
 	activeChatJID string
 }
 
-func NewIPCServer(socketPath string, wa *WAClient, media *MediaManager) *IPCServer {
+func NewIPCServer(socketPath string, wa *WAClient, media *MediaManager, calls *CallManager) *IPCServer {
 	return &IPCServer{
 		socketPath: socketPath,
 		wa:         wa,
 		media:      media,
+		calls:      calls,
 		clients:    make(map[*ipcClient]struct{}),
 	}
 }
@@ -170,12 +172,21 @@ func (s *IPCServer) handleConn(ctx context.Context, conn net.Conn) {
 		log.Printf("[ipc] UI client disconnected (active=%d)", remaining)
 	}()
 
-	// Immediately push current status to newly attached UI
+	// Immediately push current status and any active/incoming call state to newly attached UI
 	_ = client.sendJSON(rpcNotification{
 		JSONRPC: "2.0",
 		Method:  "status_changed",
 		Params:  s.wa.Status(),
 	})
+	if s.calls != nil {
+		if st := s.calls.State(); st.State != CallStateIdle {
+			_ = client.sendJSON(rpcNotification{
+				JSONRPC: "2.0",
+				Method:  "call_state_changed",
+				Params:  st,
+			})
+		}
+	}
 
 	scanner := bufio.NewScanner(conn)
 	// Allow larger JSON payloads (e.g. thumbnails / chat lists)
@@ -363,11 +374,78 @@ func (s *IPCServer) handleMethod(ctx context.Context, method string, rawParams j
 		s.mu.Unlock()
 		if p.Active {
 			s.wa.EnsureConnected()
+			go s.wa.SetOwnPresence(context.Background(), true)
 			if p.ActiveChatJID != "" {
 				_ = s.wa.MarkRead(ctx, p.ActiveChatJID)
+				go func(jid string) {
+					_ = s.wa.SubscribePresence(context.Background(), jid)
+				}(p.ActiveChatJID)
 			}
+		} else {
+			go s.wa.SetOwnPresence(context.Background(), false)
 		}
 		return map[string]bool{"ok": true}, nil
+
+	case "subscribe_presence":
+		var p struct {
+			JID string `json:"jid"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		go func(jid string) {
+			_ = s.wa.SubscribePresence(context.Background(), jid)
+		}(p.JID)
+		return s.wa.GetPresence(p.JID), nil
+
+	case "get_presence":
+		var p struct {
+			JID string `json:"jid"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		return s.wa.GetPresence(p.JID), nil
+
+	case "get_call_state":
+		if s.calls == nil {
+			return CallStateSnapshot{State: CallStateIdle}, nil
+		}
+		return s.calls.State(), nil
+
+	case "start_audio_call":
+		var p struct {
+			JID  string `json:"jid"`
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		return s.calls.StartOutgoingCall(ctx, p.JID, p.Name)
+
+	case "accept_audio_call":
+		return s.calls.AcceptIncomingCall(ctx)
+
+	case "reject_audio_call":
+		if err := s.calls.RejectIncomingCall(ctx); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case "end_audio_call":
+		if err := s.calls.EndCall(ctx); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case "set_call_muted":
+		var p struct {
+			Muted bool `json:"muted"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		return s.calls.SetMuted(p.Muted), nil
 
 	case "test_notification":
 		s.wa.SendTestNotification()

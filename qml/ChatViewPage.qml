@@ -11,11 +11,81 @@ Page {
     property string chatName: ""
     property int loadReqId: -1
     property int olderReqId: -1
+    property int presenceReqId: -1
+    property int callReqId: -1
     property int messageLimit: 100
     property bool keepScrollOnReload: false
     property string historyHint: ""
     property string pendingMediaType: "image"
     property var activeTransfer: null
+
+    // Contact live presence state
+    property bool contactOnline: false
+    property double contactLastSeen: 0
+    property string contactChatState: ""
+    property bool contactPresenceKnown: false
+    readonly property bool isGroupChat: chatJid.indexOf("@g.us") !== -1
+
+    function requestPresence() {
+        if (!chatJid || isGroupChat || !WhatsutBridge.daemonConnected) return
+        presenceReqId = WhatsutBridge.call("subscribe_presence", { "jid": chatJid })
+    }
+
+    function applyPresence(p) {
+        if (!p || (p.jid && p.jid !== chatViewPage.chatJid)) return
+        contactOnline = !!p.online
+        contactLastSeen = p.last_seen || 0
+        contactChatState = p.chat_state || ""
+        contactPresenceKnown = !!p.known || contactOnline || contactLastSeen > 0 || contactChatState.length > 0
+    }
+
+    function formatLastSeen(unixSec) {
+        if (!unixSec || unixSec <= 0) return ""
+        var d = new Date(unixSec * 1000)
+        var now = new Date()
+        var hh = ("0" + d.getHours()).slice(-2)
+        var mm = ("0" + d.getMinutes()).slice(-2)
+        if (d.toDateString() === now.toDateString()) {
+            return i18n.tr("ostatnio aktywny dziś o ") + hh + ":" + mm
+        }
+        var yesterday = new Date(now.getTime() - 86400000)
+        if (d.toDateString() === yesterday.toDateString()) {
+            return i18n.tr("ostatnio aktywny wczoraj o ") + hh + ":" + mm
+        }
+        var dd = ("0" + d.getDate()).slice(-2)
+        var mo = ("0" + (d.getMonth() + 1)).slice(-2)
+        return i18n.tr("ostatnio aktywny ") + dd + "." + mo + " o " + hh + ":" + mm
+    }
+
+    function presenceSubtitleText() {
+        if (!WhatsutBridge.daemonConnected || !WhatsutBridge.waConnected) {
+            return root.networkBadgeText()
+        }
+        if (!isGroupChat && contactPresenceKnown) {
+            if (contactChatState === "composing") return i18n.tr("pisze...")
+            if (contactChatState === "recording") return i18n.tr("nagrywa audio...")
+            if (contactOnline) return i18n.tr("aktywny teraz")
+            if (contactLastSeen > 0) return formatLastSeen(contactLastSeen)
+        }
+        return root.networkBadgeText()
+    }
+
+    function applyReceiptUpdate(receipt) {
+        if (!receipt || receipt.chat_jid !== chatViewPage.chatJid) return
+        var ids = receipt.message_ids
+        var status = receipt.status || ""
+        if (!Array.isArray(ids) || ids.length === 0 || status.length === 0) return
+        var idSet = {}
+        for (var k = 0; k < ids.length; k++) {
+            idSet[ids[k]] = true
+        }
+        for (var i = 0; i < messagesModel.count; i++) {
+            var cur = messagesModel.get(i)
+            if (idSet[cur.id]) {
+                messagesModel.setProperty(i, "receipt_status", status)
+            }
+        }
+    }
 
     ListModel {
         id: messagesModel
@@ -97,7 +167,7 @@ Page {
             if (existing[m.id] !== undefined) {
                 var idx = existing[m.id]
                 var cur = messagesModel.get(idx)
-                if (cur.media_status !== m.media_status || cur.local_path !== m.local_path || cur.text !== m.text) {
+                if (cur.media_status !== m.media_status || cur.local_path !== m.local_path || cur.text !== m.text || cur.receipt_status !== m.receipt_status) {
                     messagesModel.set(idx, m)
                 }
             } else if (m.timestamp <= firstTs) {
@@ -149,8 +219,22 @@ Page {
     header: PageHeader {
         id: header
         title: chatViewPage.chatName || chatViewPage.chatJid
-        subtitle: root.networkBadgeText()
+        subtitle: chatViewPage.presenceSubtitleText()
         trailingActionBar.actions: [
+            Action {
+                iconName: "call-start"
+                text: i18n.tr("Połączenie audio WhatsUT")
+                visible: !chatViewPage.isGroupChat
+                enabled: WhatsutBridge.daemonConnected && WhatsutBridge.waConnected
+                onTriggered: {
+                    msgInput.focus = false
+                    Qt.inputMethod.hide()
+                    chatViewPage.callReqId = WhatsutBridge.call("start_audio_call", {
+                        "jid": chatViewPage.chatJid,
+                        "name": chatViewPage.chatName
+                    })
+                }
+            },
             Action {
                 iconName: "attachment"
                 text: i18n.tr("Wyślij plik")
@@ -171,16 +255,31 @@ Page {
             } else if (id === chatViewPage.olderReqId) {
                 chatViewPage.olderReqId = -1
                 chatViewPage.historyHint = i18n.tr("Wysłano żądanie do głównego urządzenia — wiadomości pojawią się za chwilę")
+            } else if (id === chatViewPage.presenceReqId) {
+                chatViewPage.presenceReqId = -1
+                chatViewPage.applyPresence(result)
+            } else if (id === chatViewPage.callReqId) {
+                chatViewPage.callReqId = -1
             }
         }
         onRpcError: {
             if (id === chatViewPage.olderReqId) {
                 chatViewPage.olderReqId = -1
                 chatViewPage.historyHint = message
+            } else if (id === chatViewPage.callReqId) {
+                chatViewPage.callReqId = -1
+                root.showCallToast(message)
+            }
+        }
+        onWaStatusChanged: {
+            if (WhatsutBridge.waConnected) {
+                chatViewPage.requestPresence()
             }
         }
         onNewMessage: chatViewPage.upsertMessage(message)
         onMediaUpdated: chatViewPage.upsertMessage(message)
+        onPresenceUpdated: chatViewPage.applyPresence(presence)
+        onReceiptUpdated: chatViewPage.applyReceiptUpdate(receipt)
         onHistorySynced: {
             if (!chatJids || chatJids.length === 0 || chatJids.indexOf(chatViewPage.chatJid) !== -1) {
                 chatViewPage.historyHint = ""
@@ -192,6 +291,7 @@ Page {
     Component.onCompleted: {
         root.activeChatJid = chatViewPage.chatJid
         loadMessages(true)
+        requestPresence()
     }
 
     Component.onDestruction: {
@@ -431,20 +531,43 @@ Page {
                             color: "#111111"
                         }
 
-                        // Timestamp & status footer
-                        Label {
+                        // Timestamp & delivery/read receipt dot footer
+                        Row {
                             anchors.right: parent.right
-                            fontSize: "x-small"
-                            color: "#666666"
-                            text: {
-                                var t = chatViewPage.formatClock(model.timestamp)
-                                if (isMine && model.media_status === "WAITING_FOR_WIFI") {
-                                    return t + " • ⏳ Wi-Fi"
+                            spacing: units.gu(0.55)
+
+                            Label {
+                                anchors.verticalCenter: parent.verticalCenter
+                                fontSize: "x-small"
+                                color: "#666666"
+                                text: {
+                                    var t = chatViewPage.formatClock(model.timestamp)
+                                    if (isMine && model.media_status === "WAITING_FOR_WIFI") {
+                                        return t + " • ⏳ Wi-Fi"
+                                    }
+                                    if (isMine && model.media_status === "UPLOADING") {
+                                        return t + " • ↑"
+                                    }
+                                    return t
                                 }
-                                if (isMine && model.media_status === "UPLOADING") {
-                                    return t + " • ↑"
+                            }
+
+                            // Outgoing receipt status dot:
+                            // white = SENT, dark grey = DELIVERED, blue = READ
+                            Rectangle {
+                                visible: isMine
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: units.gu(1.0)
+                                height: units.gu(1.0)
+                                radius: width / 2
+                                color: {
+                                    var rs = model.receipt_status || "SENT"
+                                    if (rs === "READ") return "#1E88E5"
+                                    if (rs === "DELIVERED") return "#555555"
+                                    return "#FFFFFF"
                                 }
-                                return t
+                                border.width: (model.receipt_status || "SENT") === "SENT" ? units.dp(1) : 0
+                                border.color: "#8E8E8E"
                             }
                         }
                     }

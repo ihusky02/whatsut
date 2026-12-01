@@ -4,6 +4,8 @@
         "connectivity",
         "push-notification-client",
         "audio",
+        "microphone",
+        "keep-display-on",
         "content_exchange",
         "content_exchange_source"
     ],

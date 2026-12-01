@@ -76,13 +76,34 @@ func main() {
 	}
 	defer waClient.Close()
 
-	ipcServer := NewIPCServer(socketPath, waClient, mediaMgr)
+	callMgr := NewCallManager(waClient)
+	waClient.SetCallManager(callMgr)
+
+	ipcServer := NewIPCServer(socketPath, waClient, mediaMgr, callMgr)
 	notifier := NewLomiriNotifier(appPackageName)
 
 	// Wire notifications & cross-component callbacks
 	mediaMgr.SetUpdateCallback(func(msg StoredMessage) {
 		ipcServer.Broadcast("media_updated", msg)
 	})
+
+	waClient.SetRealtimeCallbacks(
+		func(p ContactPresence) {
+			ipcServer.Broadcast("presence_updated", p)
+		},
+		func(r ReceiptUpdate) {
+			ipcServer.Broadcast("receipt_updated", r)
+		},
+	)
+
+	callMgr.SetCallbacks(
+		func(st CallStateSnapshot) {
+			ipcServer.Broadcast("call_state_changed", st)
+		},
+		func(title, body, chatJID string) {
+			notifier.NotifyMessage(title, body, chatJID, waClient.TotalUnreadCount())
+		},
+	)
 
 	waClient.SetCallbacks(
 		func(st DaemonStatus) {

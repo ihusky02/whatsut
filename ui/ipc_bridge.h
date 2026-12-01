@@ -43,6 +43,9 @@ signals:
     void pairingSuccess(const QString &jid);
     void pairingError(const QString &message);
     void networkChanged(const QString &previous, const QString &current);
+    void presenceUpdated(const QVariantMap &presence);
+    void receiptUpdated(const QVariantMap &receipt);
+    void callStateChanged(const QVariantMap &callState);
 
 private slots:
     void onSocketConnected();
