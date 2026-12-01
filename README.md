@@ -42,7 +42,7 @@ clickable build --arch arm64
 ```
 
 Wynikowa paczka `.click` powstaje w:
-`build/aarch64-linux-gnu/app/whatsut.stanislawtlolka.whatsut_0.1.2_arm64.click`
+`build/aarch64-linux-gnu/app/whatsut.stanislawtlolka.whatsut_0.1.3_arm64.click`
 
 ## Instalacja na telefonie Ubuntu Touch (ARM64)
 
@@ -52,7 +52,7 @@ clickable install --arch arm64
 
 # Lub lokalnie na telefonie:
 gdbus call --system --dest com.lomiri.click --object-path /com/lomiri/click \
-  --method com.lomiri.click.Install /home/phablet/Downloads/whatsut.stanislawtlolka.whatsut_0.1.2_arm64.click
+  --method com.lomiri.click.Install /home/phablet/Downloads/whatsut.stanislawtlolka.whatsut_0.1.3_arm64.click
 ```
 
 ### Aktywacja demona w tle (`systemd --user`)

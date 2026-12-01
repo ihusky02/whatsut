@@ -154,7 +154,10 @@ Page {
             Action {
                 iconName: "attachment"
                 text: i18n.tr("Wyślij plik")
-                onTriggered: PopupUtils.open(attachSheetComponent)
+                onTriggered: {
+                    Qt.inputMethod.hide()
+                    PopupUtils.open(attachSheetComponent)
+                }
             }
         ]
     }
@@ -192,6 +195,8 @@ Page {
     }
 
     Component.onDestruction: {
+        msgInput.focus = false
+        Qt.inputMethod.hide()
         if (root.activeChatJid === chatViewPage.chatJid) {
             root.activeChatJid = ""
         }
@@ -213,6 +218,40 @@ Page {
             spacing: units.gu(1)
             clip: true
             model: messagesModel
+
+            onDraggingChanged: {
+                if (dragging && msgInput.activeFocus) {
+                    msgInput.focus = false
+                    Qt.inputMethod.hide()
+                }
+            }
+
+            MouseArea {
+                y: msgListView.originY
+                width: msgListView.width
+                height: Math.max(msgListView.height, msgListView.contentHeight)
+                z: -1
+                onClicked: {
+                    msgInput.focus = false
+                    Qt.inputMethod.hide()
+                }
+            }
+
+            property real lastHeight: 0
+            onHeightChanged: {
+                if (lastHeight > 0 && height > 0 && messagesModel.count > 0) {
+                    var maxContentY = originY + Math.max(0, contentHeight - height)
+                    if (height < lastHeight) {
+                        var distFromBottom = (originY + contentHeight) - (contentY + lastHeight)
+                        if (distFromBottom < units.gu(12) && contentHeight > height) {
+                            contentY = maxContentY
+                        }
+                    } else if (contentY > maxContentY) {
+                        contentY = maxContentY
+                    }
+                }
+                lastHeight = height
+            }
 
             header: Item {
                 width: msgListView.width
@@ -436,7 +475,10 @@ Page {
                 width: units.gu(5)
                 height: parent.height
                 iconName: "attachment"
-                onClicked: PopupUtils.open(attachSheetComponent)
+                onClicked: {
+                    Qt.inputMethod.hide()
+                    PopupUtils.open(attachSheetComponent)
+                }
             }
 
             TextField {

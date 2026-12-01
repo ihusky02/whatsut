@@ -8,7 +8,6 @@
 
 int main(int argc, char *argv[])
 {
-    QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("whatsut.stanislawtlolka.whatsut"));
     app.setOrganizationName(QStringLiteral("whatsut.stanislawtlolka.whatsut"));

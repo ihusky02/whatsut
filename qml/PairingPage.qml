@@ -50,6 +50,7 @@ Page {
     }
 
     Flickable {
+        id: pairingFlickable
         anchors {
             top: header.bottom
             left: parent.left
@@ -58,6 +59,28 @@ Page {
         }
         contentHeight: contentCol.height + units.gu(6)
         clip: true
+
+        function ensurePhoneInputVisible() {
+            if (height <= 0) return
+            var maxY = Math.max(0, contentHeight - height)
+            if (contentY > maxY) {
+                contentY = maxY
+            }
+            if (!phoneInput.activeFocus) return
+            var targetBottom = contentCol.y + requestCodeBtn.y + requestCodeBtn.height + units.gu(2)
+            var neededY = Math.min(maxY, Math.max(0, targetBottom - height))
+            if (contentY < neededY) {
+                contentY = neededY
+            }
+        }
+
+        onHeightChanged: ensurePhoneInputVisible()
+        onDraggingChanged: {
+            if (dragging && phoneInput.activeFocus) {
+                phoneInput.focus = false
+                Qt.inputMethod.hide()
+            }
+        }
 
         Column {
             id: contentCol
@@ -117,6 +140,9 @@ Page {
                 inputMethodHints: Qt.ImhDigitsOnly
                 enabled: !pairingPage.busy && WhatsutBridge.daemonConnected
                 onAccepted: requestCodeBtn.clicked()
+                onActiveFocusChanged: {
+                    if (activeFocus) pairingFlickable.ensurePhoneInputVisible()
+                }
             }
 
             Button {

@@ -1,4 +1,5 @@
 import QtQuick 2.12
+import QtQuick.Window 2.12
 import Lomiri.Components 1.3
 
 MainView {
@@ -6,9 +7,27 @@ MainView {
     objectName: "mainView"
     applicationName: "whatsut.stanislawtlolka.whatsut"
     automaticOrientation: true
+    anchorToKeyboard: false
 
     width: units.gu(45)
     height: units.gu(75)
+
+    // DPI-safe, clamped OSK height: Maliit on Ubuntu Touch may report physical pixels
+    // even when the Qt window is scaled, so normalize using keyboardRectangle.width / root.width.
+    readonly property real keyboardHeight: {
+        if (!Qt.inputMethod.visible) return 0
+        var kbRect = Qt.inputMethod.keyboardRectangle
+        var rawH = kbRect.height
+        if (rawH <= 0) return 0
+        var scale = 1.0
+        if (kbRect.width > 0 && root.width > 0 && kbRect.width > root.width * 1.15) {
+            scale = kbRect.width / root.width
+        } else if (Screen.devicePixelRatio > 1.0 && rawH > root.height * 0.55) {
+            scale = Screen.devicePixelRatio
+        }
+        var h = rawH / scale
+        return Math.min(h, Math.max(0, root.height - units.gu(14)))
+    }
 
     // WhatsApp-inspired Lomiri palette
     readonly property color waPrimary: "#075E54"
@@ -73,7 +92,10 @@ MainView {
 
     PageStack {
         id: pageStack
-        anchors.fill: parent
+        anchors {
+            fill: parent
+            bottomMargin: root.keyboardHeight
+        }
     }
 
     Connections {

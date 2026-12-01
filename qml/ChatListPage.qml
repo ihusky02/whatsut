@@ -120,6 +120,10 @@ Page {
         }
         placeholderText: i18n.tr("Szukaj konwersacji...")
         onTextChanged: chatListPage.searchQuery = text.trim().toLowerCase()
+        onAccepted: {
+            searchField.focus = false
+            Qt.inputMethod.hide()
+        }
     }
 
     ListView {
@@ -134,6 +138,24 @@ Page {
         clip: true
         model: chatsModel
 
+        onDraggingChanged: {
+            if (dragging && searchField.activeFocus) {
+                searchField.focus = false
+                Qt.inputMethod.hide()
+            }
+        }
+
+        MouseArea {
+            y: chatsListView.originY
+            width: chatsListView.width
+            height: Math.max(chatsListView.height, chatsListView.contentHeight)
+            z: -1
+            onClicked: {
+                searchField.focus = false
+                Qt.inputMethod.hide()
+            }
+        }
+
         delegate: ListItem {
             visible: {
                 if (chatListPage.searchQuery.length === 0) return true
@@ -144,6 +166,8 @@ Page {
             height: visible ? layout.height + divider.height : 0
 
             onClicked: {
+                searchField.focus = false
+                Qt.inputMethod.hide()
                 WhatsutBridge.call("mark_read", { "jid": model.jid })
                 pageStack.push(Qt.resolvedUrl("ChatViewPage.qml"), {
                     "chatJid": model.jid,
