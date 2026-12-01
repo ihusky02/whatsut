@@ -45,6 +45,7 @@ signals:
     void networkChanged(const QString &previous, const QString &current);
     void presenceUpdated(const QVariantMap &presence);
     void receiptUpdated(const QVariantMap &receipt);
+    void reactionUpdated(const QVariantMap &reaction);
     void callStateChanged(const QVariantMap &callState);
 
 private slots:

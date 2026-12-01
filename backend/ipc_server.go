@@ -275,6 +275,17 @@ func (s *IPCServer) handleMethod(ctx context.Context, method string, rawParams j
 		}
 		return s.wa.SendText(ctx, p.JID, p.Text)
 
+	case "send_reaction":
+		var p struct {
+			JID       string `json:"jid"`
+			MessageID string `json:"message_id"`
+			Emoji     string `json:"emoji"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		return s.wa.SendReaction(ctx, p.JID, p.MessageID, p.Emoji)
+
 	case "send_media":
 		var p struct {
 			JID       string `json:"jid"`

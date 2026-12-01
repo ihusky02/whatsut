@@ -94,6 +94,9 @@ func main() {
 		func(r ReceiptUpdate) {
 			ipcServer.Broadcast("receipt_updated", r)
 		},
+		func(rx ReactionUpdate) {
+			ipcServer.Broadcast("reaction_updated", rx)
+		},
 	)
 
 	callMgr.SetCallbacks(

@@ -207,6 +207,8 @@ void IpcBridge::handleJsonLine(const QByteArray &line)
             emit presenceUpdated(params);
         } else if (method == QStringLiteral("receipt_updated")) {
             emit receiptUpdated(params);
+        } else if (method == QStringLiteral("reaction_updated")) {
+            emit reactionUpdated(params);
         } else if (method == QStringLiteral("call_state_changed")) {
             emit callStateChanged(params);
         }
