@@ -13,7 +13,7 @@
             "push-helper": "push/push.json"
         }
     },
-    "version": "0.1.5",
+    "version": "0.1.6",
     "maintainer": "Stanisław Tlołka <stanislawtlolka@gmail.com>",
     "framework": "@CLICK_FRAMEWORK@"
 }

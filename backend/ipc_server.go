@@ -329,6 +329,57 @@ func (s *IPCServer) handleMethod(ctx context.Context, method string, rawParams j
 		}
 		return map[string]bool{"ok": true}, nil
 
+	case "pin_chat":
+		var p struct {
+			JID    string `json:"jid"`
+			Pinned bool   `json:"pinned"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		if err := s.wa.SetChatPinned(p.JID, p.Pinned); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case "mute_chat":
+		var p struct {
+			JID   string `json:"jid"`
+			Muted bool   `json:"muted"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		if err := s.wa.SetChatMuted(p.JID, p.Muted); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case "archive_chat":
+		var p struct {
+			JID      string `json:"jid"`
+			Archived bool   `json:"archived"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		if err := s.wa.SetChatArchived(p.JID, p.Archived); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case "delete_chat":
+		var p struct {
+			JID string `json:"jid"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		if err := s.wa.DeleteChat(p.JID); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
 	case "start_chat":
 		var p struct {
 			Phone string `json:"phone"`
