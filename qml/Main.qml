@@ -130,6 +130,14 @@ MainView {
         onCallStateChanged: {
             callOverlay.applyState(callState)
         }
+        onChatDeleted: {
+            if (jid && root.activeChatJid === jid) {
+                root.activeChatJid = ""
+                if (pageStack.depth > 1) {
+                    pageStack.pop()
+                }
+            }
+        }
     }
 
     Component.onCompleted: {

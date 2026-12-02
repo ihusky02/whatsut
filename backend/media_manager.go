@@ -508,12 +508,18 @@ func (mm *MediaManager) performUploadAndSend(ctx context.Context, wc *WAClient, 
 		return StoredMessage{}, fmt.Errorf("send media failed: %w", err)
 	}
 
+	ts := resp.Timestamp.Unix()
+	if now := time.Now().Unix(); ts < now {
+		ts = now
+	}
+
 	// Update local record with server message ID and SENT status
 	_, _ = mm.db.Exec(
 		`UPDATE messages SET id = ?, media_status = ?, timestamp = ? WHERE id = ?`,
-		resp.ID, MediaStatusSent, resp.Timestamp.Unix(), stored.ID,
+		resp.ID, MediaStatusSent, ts, stored.ID,
 	)
-	_ = wc.UpdateChatSummary(stored.ChatJID, "", mediaPreviewLabel(stored.MediaType, stored.Text), resp.Timestamp.Unix(), false)
+	_ = wc.UpdateChatSummary(stored.ChatJID, "", mediaPreviewLabel(stored.MediaType, stored.Text), ts, false)
+	wc.emitChatsUpdated()
 
 	updated, err := wc.GetMessageByID(resp.ID)
 	if err == nil {

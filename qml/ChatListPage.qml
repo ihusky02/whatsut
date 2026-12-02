@@ -9,6 +9,12 @@ Page {
     property int chatsReqId: -1
     property int startChatReqId: -1
     property string searchQuery: ""
+    property bool showArchived: false
+    property int archivedCount: 0
+    property int archivedUnreadCount: 0
+    property var actionTargetChat: null
+    property string deleteTargetJid: ""
+    property string deleteTargetName: ""
 
     ListModel {
         id: chatsModel
@@ -17,6 +23,27 @@ Page {
     function refreshChats() {
         if (!WhatsutBridge.daemonConnected) return
         chatsReqId = WhatsutBridge.call("get_chats")
+    }
+
+    function singleLinePreview(text) {
+        if (!text) return i18n.tr("Brak wiadomości")
+        var flat = String(text).replace(/[\r\n]+/g, " ").trim()
+        return flat.length > 0 ? flat : i18n.tr("Brak wiadomości")
+    }
+
+    function openChatActions(chatObj) {
+        searchField.focus = false
+        Qt.inputMethod.hide()
+        actionTargetChat = chatObj
+        PopupUtils.open(chatActionsDialogComponent)
+    }
+
+    function confirmDeleteChat(jid, name) {
+        searchField.focus = false
+        Qt.inputMethod.hide()
+        deleteTargetJid = jid || ""
+        deleteTargetName = name || jid || ""
+        PopupUtils.open(deleteChatConfirmComponent)
     }
 
     function formatTime(unixSec) {
@@ -64,10 +91,37 @@ Page {
             if (id === chatListPage.chatsReqId) {
                 chatListPage.chatsReqId = -1
                 chatsModel.clear()
+                var archCnt = 0
+                var archUnread = 0
                 if (Array.isArray(result)) {
                     for (var i = 0; i < result.length; i++) {
-                        chatsModel.append(result[i])
+                        var item = result[i]
+                        var isArchived = !!item.archived
+                        var isMuted = !!item.muted
+                        var isPinned = !!item.pinned
+                        var unread = item.unread_count || 0
+                        if (isArchived) {
+                            archCnt++
+                            if (!isMuted && unread > 0) {
+                                archUnread += unread
+                            }
+                        }
+                        chatsModel.append({
+                            "jid": item.jid || "",
+                            "name": item.name || "",
+                            "last_message": item.last_message || "",
+                            "last_timestamp": item.last_timestamp || 0,
+                            "unread_count": unread,
+                            "archived": isArchived,
+                            "muted": isMuted,
+                            "pinned": isPinned
+                        })
                     }
+                }
+                chatListPage.archivedCount = archCnt
+                chatListPage.archivedUnreadCount = archUnread
+                if (chatListPage.showArchived && archCnt === 0) {
+                    chatListPage.showArchived = false
                 }
             } else if (id === chatListPage.startChatReqId) {
                 chatListPage.startChatReqId = -1
@@ -126,11 +180,87 @@ Page {
         }
     }
 
+    Column {
+        id: archiveTopCol
+        anchors {
+            top: searchField.bottom
+            topMargin: units.gu(0.6)
+            left: parent.left
+            right: parent.right
+        }
+
+        // Entry row to open archived chats
+        ListItem {
+            visible: !chatListPage.showArchived && chatListPage.archivedCount > 0 && chatListPage.searchQuery.length === 0
+            height: visible ? archiveEntryLayout.height + divider.height : 0
+            onClicked: {
+                searchField.focus = false
+                Qt.inputMethod.hide()
+                chatListPage.showArchived = true
+            }
+
+            ListItemLayout {
+                id: archiveEntryLayout
+                title.text: "📦 " + i18n.tr("Zarchiwizowane") + " (" + chatListPage.archivedCount + ")"
+                title.font.bold: true
+
+                Row {
+                    SlotsLayout.position: SlotsLayout.Trailing
+                    spacing: units.gu(1)
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Rectangle {
+                        visible: chatListPage.archivedUnreadCount > 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(units.gu(2.4), archBadgeLbl.implicitWidth + units.gu(1))
+                        height: units.gu(2.4)
+                        radius: height / 2
+                        color: "#90A4AE"
+
+                        Label {
+                            id: archBadgeLbl
+                            anchors.centerIn: parent
+                            text: chatListPage.archivedUnreadCount > 99 ? "99+" : String(chatListPage.archivedUnreadCount)
+                            color: "#FFFFFF"
+                            fontSize: "x-small"
+                            font.bold: true
+                        }
+                    }
+
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: units.gu(2)
+                        height: units.gu(2)
+                        name: "next"
+                        color: theme.palette.normal.backgroundSecondaryText
+                    }
+                }
+            }
+        }
+
+        // Back bar while viewing archived chats
+        ListItem {
+            visible: chatListPage.showArchived
+            height: visible ? archiveBackLayout.height + divider.height : 0
+            color: Qt.rgba(0.03, 0.37, 0.33, 0.14)
+            onClicked: chatListPage.showArchived = false
+
+            ListItemLayout {
+                id: archiveBackLayout
+                title.text: "← " + i18n.tr("Zarchiwizowane") + " (" + chatListPage.archivedCount + ")"
+                title.font.bold: true
+                subtitle.text: i18n.tr("Dotknij, aby wrócić do głównej listy")
+                subtitle.maximumLineCount: 1
+                subtitle.elide: Text.ElideRight
+            }
+        }
+    }
+
     ListView {
         id: chatsListView
         anchors {
-            top: searchField.bottom
-            topMargin: units.gu(1)
+            top: archiveTopCol.bottom
+            topMargin: units.gu(0.4)
             left: parent.left
             right: parent.right
             bottom: parent.bottom
@@ -158,12 +288,51 @@ Page {
 
         delegate: ListItem {
             visible: {
-                if (chatListPage.searchQuery.length === 0) return true
-                var nm = (model.name || "").toLowerCase()
-                var lm = (model.last_message || "").toLowerCase()
-                return nm.indexOf(chatListPage.searchQuery) !== -1 || lm.indexOf(chatListPage.searchQuery) !== -1
+                if (chatListPage.searchQuery.length > 0) {
+                    var nm = (model.name || "").toLowerCase()
+                    var lm = (model.last_message || "").toLowerCase()
+                    return nm.indexOf(chatListPage.searchQuery) !== -1 || lm.indexOf(chatListPage.searchQuery) !== -1
+                }
+                return (model.archived === true) === chatListPage.showArchived
             }
             height: visible ? layout.height + divider.height : 0
+            color: model.pinned ? Qt.rgba(0.15, 0.83, 0.40, 0.09) : "transparent"
+
+            leadingActions: ListItemActions {
+                actions: [
+                    Action {
+                        iconName: "delete"
+                        text: i18n.tr("Usuń")
+                        onTriggered: chatListPage.confirmDeleteChat(model.jid, model.name)
+                    }
+                ]
+            }
+
+            trailingActions: ListItemActions {
+                actions: [
+                    Action {
+                        iconName: model.pinned ? "non-starred" : "starred"
+                        text: model.pinned ? i18n.tr("Odepnij") : i18n.tr("Przypnij")
+                        onTriggered: WhatsutBridge.call("pin_chat", { "jid": model.jid, "pinned": !model.pinned })
+                    },
+                    Action {
+                        iconName: model.muted ? "audio-volume-high" : "audio-volume-muted"
+                        text: model.muted ? i18n.tr("Odcisz") : i18n.tr("Wycisz")
+                        onTriggered: WhatsutBridge.call("mute_chat", { "jid": model.jid, "muted": !model.muted })
+                    },
+                    Action {
+                        iconName: model.archived ? "undo" : "save"
+                        text: model.archived ? i18n.tr("Przywróć") : i18n.tr("Archiwizuj")
+                        onTriggered: WhatsutBridge.call("archive_chat", { "jid": model.jid, "archived": !model.archived })
+                    },
+                    Action {
+                        visible: model.unread_count > 0
+                        iconName: "tick"
+                        text: i18n.tr("Przeczytane")
+                        onTriggered: WhatsutBridge.call("mark_read", { "jid": model.jid })
+                    }
+                ]
+            }
 
             onClicked: {
                 searchField.focus = false
@@ -175,11 +344,25 @@ Page {
                 })
             }
 
+            onPressAndHold: {
+                chatListPage.openChatActions({
+                    "jid": model.jid,
+                    "name": model.name,
+                    "pinned": !!model.pinned,
+                    "muted": !!model.muted,
+                    "archived": !!model.archived,
+                    "unread_count": model.unread_count || 0
+                })
+            }
+
             ListItemLayout {
                 id: layout
-                title.text: model.name
+                title.text: (model.pinned ? "📌 " : "") + (model.name || "") + (model.muted ? " 🔇" : "")
                 title.font.bold: model.unread_count > 0
-                subtitle.text: model.last_message || i18n.tr("Brak wiadomości")
+                title.maximumLineCount: 1
+                title.elide: Text.ElideRight
+                subtitle.text: chatListPage.singleLinePreview(model.last_message)
+                subtitle.maximumLineCount: 1
                 subtitle.elide: Text.ElideRight
 
                 // Avatar circle
@@ -199,7 +382,7 @@ Page {
                     }
                 }
 
-                // Time + unread badge
+                // Time + archive tag + unread badge
                 Column {
                     SlotsLayout.position: SlotsLayout.Trailing
                     spacing: units.gu(0.5)
@@ -209,24 +392,46 @@ Page {
                         anchors.right: parent.right
                         text: chatListPage.formatTime(model.last_timestamp)
                         fontSize: "x-small"
-                        color: model.unread_count > 0 ? root.waPrimary : theme.palette.normal.backgroundSecondaryText
+                        color: (model.unread_count > 0 && !model.muted) ? root.waPrimary : theme.palette.normal.backgroundSecondaryText
                     }
 
-                    Rectangle {
+                    Row {
                         anchors.right: parent.right
-                        visible: model.unread_count > 0
-                        width: Math.max(units.gu(2.4), badgeLbl.implicitWidth + units.gu(1))
-                        height: units.gu(2.4)
-                        radius: height / 2
-                        color: root.waAccent
+                        spacing: units.gu(0.5)
 
-                        Label {
-                            id: badgeLbl
-                            anchors.centerIn: parent
-                            text: model.unread_count > 99 ? "99+" : String(model.unread_count)
-                            color: "#FFFFFF"
-                            fontSize: "x-small"
-                            font.bold: true
+                        Rectangle {
+                            visible: chatListPage.searchQuery.length > 0 && model.archived === true
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: archTagLbl.implicitWidth + units.gu(1)
+                            height: units.gu(2.2)
+                            radius: units.gu(0.5)
+                            color: "#607D8B"
+
+                            Label {
+                                id: archTagLbl
+                                anchors.centerIn: parent
+                                text: i18n.tr("Archiwum")
+                                color: "#FFFFFF"
+                                fontSize: "xx-small"
+                            }
+                        }
+
+                        Rectangle {
+                            visible: model.unread_count > 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(units.gu(2.4), badgeLbl.implicitWidth + units.gu(1))
+                            height: units.gu(2.4)
+                            radius: height / 2
+                            color: model.muted ? "#90A4AE" : root.waAccent
+
+                            Label {
+                                id: badgeLbl
+                                anchors.centerIn: parent
+                                text: model.unread_count > 99 ? "99+" : String(model.unread_count)
+                                color: "#FFFFFF"
+                                fontSize: "x-small"
+                                font.bold: true
+                            }
                         }
                     }
                 }
@@ -242,6 +447,112 @@ Page {
         wrapMode: Text.WordWrap
         color: theme.palette.normal.backgroundSecondaryText
         text: i18n.tr("Brak konwersacji.\nDotknij '+' w prawym górnym rogu, aby rozpocząć nowy czat lub poczekaj na synchronizację wiadomości.")
+    }
+
+    Component {
+        id: chatActionsDialogComponent
+        Dialog {
+            id: chatActionsDialog
+            title: chatListPage.actionTargetChat ? (chatListPage.actionTargetChat.name || chatListPage.actionTargetChat.jid) : ""
+
+            Button {
+                text: (chatListPage.actionTargetChat && chatListPage.actionTargetChat.pinned)
+                    ? "📌 " + i18n.tr("Odepnij konwersację")
+                    : "📌 " + i18n.tr("Przypnij na górze")
+                onClicked: {
+                    if (chatListPage.actionTargetChat) {
+                        WhatsutBridge.call("pin_chat", {
+                            "jid": chatListPage.actionTargetChat.jid,
+                            "pinned": !chatListPage.actionTargetChat.pinned
+                        })
+                    }
+                    PopupUtils.close(chatActionsDialog)
+                }
+            }
+
+            Button {
+                text: (chatListPage.actionTargetChat && chatListPage.actionTargetChat.muted)
+                    ? "🔔 " + i18n.tr("Odcisz powiadomienia")
+                    : "🔇 " + i18n.tr("Wycisz powiadomienia")
+                onClicked: {
+                    if (chatListPage.actionTargetChat) {
+                        WhatsutBridge.call("mute_chat", {
+                            "jid": chatListPage.actionTargetChat.jid,
+                            "muted": !chatListPage.actionTargetChat.muted
+                        })
+                    }
+                    PopupUtils.close(chatActionsDialog)
+                }
+            }
+
+            Button {
+                text: (chatListPage.actionTargetChat && chatListPage.actionTargetChat.archived)
+                    ? "📤 " + i18n.tr("Przywróć z archiwum")
+                    : "📦 " + i18n.tr("Archiwizuj")
+                onClicked: {
+                    if (chatListPage.actionTargetChat) {
+                        WhatsutBridge.call("archive_chat", {
+                            "jid": chatListPage.actionTargetChat.jid,
+                            "archived": !chatListPage.actionTargetChat.archived
+                        })
+                    }
+                    PopupUtils.close(chatActionsDialog)
+                }
+            }
+
+            Button {
+                visible: chatListPage.actionTargetChat && chatListPage.actionTargetChat.unread_count > 0
+                text: "✓ " + i18n.tr("Oznacz jako przeczytane")
+                onClicked: {
+                    if (chatListPage.actionTargetChat) {
+                        WhatsutBridge.call("mark_read", { "jid": chatListPage.actionTargetChat.jid })
+                    }
+                    PopupUtils.close(chatActionsDialog)
+                }
+            }
+
+            Button {
+                color: "#C62828"
+                text: "🗑 " + i18n.tr("Usuń konwersację")
+                onClicked: {
+                    var target = chatListPage.actionTargetChat
+                    PopupUtils.close(chatActionsDialog)
+                    if (target) {
+                        chatListPage.confirmDeleteChat(target.jid, target.name)
+                    }
+                }
+            }
+
+            Button {
+                text: i18n.tr("Anuluj")
+                onClicked: PopupUtils.close(chatActionsDialog)
+            }
+        }
+    }
+
+    Component {
+        id: deleteChatConfirmComponent
+        Dialog {
+            id: deleteChatDialog
+            title: i18n.tr("Usunąć konwersację?")
+            text: i18n.tr("Usunąć lokalną historię rozmowy „%1” (wiadomości, reakcje i pobrane załączniki)?").arg(chatListPage.deleteTargetName)
+
+            Button {
+                color: "#C62828"
+                text: i18n.tr("Usuń")
+                onClicked: {
+                    if (chatListPage.deleteTargetJid.length > 0) {
+                        WhatsutBridge.call("delete_chat", { "jid": chatListPage.deleteTargetJid })
+                    }
+                    PopupUtils.close(deleteChatDialog)
+                }
+            }
+
+            Button {
+                text: i18n.tr("Anuluj")
+                onClicked: PopupUtils.close(deleteChatDialog)
+            }
+        }
     }
 
     Component {

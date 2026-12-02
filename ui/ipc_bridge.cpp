@@ -211,6 +211,8 @@ void IpcBridge::handleJsonLine(const QByteArray &line)
             emit reactionUpdated(params);
         } else if (method == QStringLiteral("call_state_changed")) {
             emit callStateChanged(params);
+        } else if (method == QStringLiteral("chat_deleted")) {
+            emit chatDeleted(params.value(QStringLiteral("jid")).toString());
         }
         return;
     }

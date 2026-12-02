@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +32,9 @@ type ChatSummary struct {
 	LastMessage   string `json:"last_message"`
 	LastTimestamp int64  `json:"last_timestamp"`
 	UnreadCount   int    `json:"unread_count"`
+	Archived      bool   `json:"archived"`
+	Muted         bool   `json:"muted"`
+	Pinned        bool   `json:"pinned"`
 }
 
 const (
@@ -118,6 +123,7 @@ type WAClient struct {
 	onPresenceUpdate func(ContactPresence)
 	onReceiptUpdate  func(ReceiptUpdate)
 	onReactionUpdate func(ReactionUpdate)
+	onChatDeleted    func(chatJID string)
 	isViewingChat    func(chatJID string) bool
 }
 
@@ -132,7 +138,10 @@ func InitAppDB(dbPath string) (*sql.DB, error) {
 		name TEXT NOT NULL DEFAULT '',
 		last_message TEXT NOT NULL DEFAULT '',
 		last_timestamp INTEGER NOT NULL DEFAULT 0,
-		unread_count INTEGER NOT NULL DEFAULT 0
+		unread_count INTEGER NOT NULL DEFAULT 0,
+		archived INTEGER NOT NULL DEFAULT 0,
+		muted INTEGER NOT NULL DEFAULT 0,
+		pinned INTEGER NOT NULL DEFAULT 0
 	);
 	CREATE TABLE IF NOT EXISTS messages (
 		id TEXT PRIMARY KEY,
@@ -176,8 +185,11 @@ func InitAppDB(dbPath string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
-	// Migrate pre-0.1.4 databases that lack receipt_status
+	// Migrate existing databases to add newer columns safely
 	_, _ = db.Exec(`ALTER TABLE messages ADD COLUMN receipt_status TEXT NOT NULL DEFAULT 'SENT'`)
+	_, _ = db.Exec(`ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE chats ADD COLUMN muted INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`)
 	return db, nil
 }
 
@@ -230,6 +242,12 @@ func (wc *WAClient) SetRealtimeCallbacks(
 	wc.onPresenceUpdate = onPresence
 	wc.onReceiptUpdate = onReceipt
 	wc.onReactionUpdate = onReaction
+	wc.mu.Unlock()
+}
+
+func (wc *WAClient) SetChatDeletedCallback(onDeleted func(chatJID string)) {
+	wc.mu.Lock()
+	wc.onChatDeleted = onDeleted
 	wc.mu.Unlock()
 }
 
@@ -821,7 +839,7 @@ func (wc *WAClient) processIncomingMessage(evt *events.Message, isHistory bool, 
 		if onMsg != nil {
 			onMsg(stored)
 		}
-		if !evt.Info.IsFromMe && !isViewing && onNotify != nil {
+		if !evt.Info.IsFromMe && !isViewing && onNotify != nil && !wc.IsChatMuted(chatJID) {
 			title := chatName
 			if title == "" {
 				title = senderName
@@ -1073,12 +1091,17 @@ func (wc *WAClient) SendText(ctx context.Context, chatJIDStr, text string) (Stor
 		return StoredMessage{}, fmt.Errorf("błąd wysyłania wiadomości: %w", err)
 	}
 
+	ts := resp.Timestamp.Unix()
+	if now := time.Now().Unix(); ts < now {
+		ts = now
+	}
+
 	stored := StoredMessage{
 		ID:            resp.ID,
 		ChatJID:       targetJID.ToNonAD().String(),
 		Sender:        wc.OwnJIDString(),
 		FromMe:        true,
-		Timestamp:     resp.Timestamp.Unix(),
+		Timestamp:     ts,
 		Text:          text,
 		MediaStatus:   MediaStatusNone,
 		ReceiptStatus: ReceiptStatusSent,
@@ -1087,6 +1110,7 @@ func (wc *WAClient) SendText(ctx context.Context, chatJIDStr, text string) (Stor
 		return StoredMessage{}, err
 	}
 	_ = wc.UpdateChatSummary(stored.ChatJID, "", text, stored.Timestamp, false)
+	wc.emitChatsUpdated()
 
 	wc.mu.RLock()
 	onMsg := wc.onNewMessage
@@ -1188,7 +1212,7 @@ func (wc *WAClient) MarkRead(ctx context.Context, chatJIDStr string) error {
 
 func (wc *WAClient) TotalUnreadCount() int {
 	var total int
-	_ = wc.appDB.QueryRow(`SELECT COALESCE(SUM(unread_count), 0) FROM chats`).Scan(&total)
+	_ = wc.appDB.QueryRow(`SELECT COALESCE(SUM(unread_count), 0) FROM chats WHERE muted = 0 AND archived = 0`).Scan(&total)
 	return total
 }
 
@@ -1273,9 +1297,9 @@ func (wc *WAClient) UpdateChatSummary(jid, name, lastMsg string, ts int64, incre
 
 func (wc *WAClient) GetChats() ([]ChatSummary, error) {
 	rows, err := wc.appDB.Query(`
-		SELECT jid, name, last_message, last_timestamp, unread_count
+		SELECT jid, name, last_message, last_timestamp, unread_count, archived, muted, pinned
 		FROM chats
-		ORDER BY last_timestamp DESC`)
+		ORDER BY pinned DESC, last_timestamp DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1284,7 +1308,11 @@ func (wc *WAClient) GetChats() ([]ChatSummary, error) {
 	chats := make([]ChatSummary, 0)
 	for rows.Next() {
 		var c ChatSummary
-		if err := rows.Scan(&c.JID, &c.Name, &c.LastMessage, &c.LastTimestamp, &c.UnreadCount); err == nil {
+		var archInt, mutedInt, pinnedInt int
+		if err := rows.Scan(&c.JID, &c.Name, &c.LastMessage, &c.LastTimestamp, &c.UnreadCount, &archInt, &mutedInt, &pinnedInt); err == nil {
+			c.Archived = archInt != 0
+			c.Muted = mutedInt != 0
+			c.Pinned = pinnedInt != 0
 			chats = append(chats, c)
 		}
 	}
@@ -2091,7 +2119,7 @@ func (wc *WAClient) handleReactionMessage(evt *events.Message, react *waE2E.Reac
 	_ = wc.UpdateChatSummary(resolvedChatJID, chatName, preview, ts, shouldIncUnread)
 	wc.emitChatsUpdated()
 
-	if !evt.Info.IsFromMe && !isViewing && onNotify != nil {
+	if !evt.Info.IsFromMe && !isViewing && onNotify != nil && !wc.IsChatMuted(resolvedChatJID) && !wc.IsChatMuted(chatJID) {
 		title := chatName
 		if title == "" {
 			title = wc.ResolveContactName(resolvedChatJID)
@@ -2106,7 +2134,7 @@ func (wc *WAClient) handleReactionMessage(evt *events.Message, react *waE2E.Reac
 	}
 }
 
-// SendReaction sends (or removes when emoji == "") a WhatsApp emoji reaction to targetMsgID.
+// SendReaction sends (or toggles off / removes when emoji == "") a WhatsApp emoji reaction to targetMsgID.
 func (wc *WAClient) SendReaction(ctx context.Context, chatJIDStr, targetMsgID, emoji string) (ReactionUpdate, error) {
 	if wc.client == nil || !wc.client.IsConnected() {
 		return ReactionUpdate{}, errors.New("brak połączenia z serwerami WhatsApp")
@@ -2133,6 +2161,17 @@ func (wc *WAClient) SendReaction(ctx context.Context, chatJIDStr, targetMsgID, e
 	}
 
 	emoji = strings.TrimSpace(emoji)
+	// Toggle off if the user already reacted with this exact emoji
+	if emoji != "" {
+		var existing string
+		if qerr := wc.appDB.QueryRow(
+			`SELECT emoji FROM message_reactions WHERE message_id = ? AND sender_jid = ?`,
+			targetMsgID, wc.OwnJIDString(),
+		).Scan(&existing); qerr == nil && existing == emoji {
+			emoji = ""
+		}
+	}
+
 	msg := wc.client.BuildReaction(chatJID, senderJID, types.MessageID(targetMsgID), emoji)
 	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -2155,4 +2194,146 @@ func (wc *WAClient) SendReaction(ctx context.Context, chatJIDStr, targetMsgID, e
 		onReaction(upd)
 	}
 	return upd, nil
+}
+
+// jidAndAliases returns chatJIDStr together with any PN <-> LID counterpart so chat flags stay consistent.
+func (wc *WAClient) jidAndAliases(chatJIDStr string) []string {
+	if chatJIDStr == "" {
+		return nil
+	}
+	out := []string{chatJIDStr}
+	seen := map[string]struct{}{chatJIDStr: {}}
+	if parsed, err := types.ParseJID(chatJIDStr); err == nil {
+		for _, a := range wc.resolveJIDAliases(parsed) {
+			if a != "" {
+				if _, ok := seen[a]; !ok {
+					seen[a] = struct{}{}
+					out = append(out, a)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (wc *WAClient) IsChatMuted(chatJIDStr string) bool {
+	for _, jid := range wc.jidAndAliases(chatJIDStr) {
+		var mutedInt int
+		if err := wc.appDB.QueryRow(`SELECT muted FROM chats WHERE jid = ?`, jid).Scan(&mutedInt); err == nil && mutedInt != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (wc *WAClient) SetChatMuted(chatJIDStr string, muted bool) error {
+	if chatJIDStr == "" {
+		return errors.New("nieprawidłowy JID")
+	}
+	val := boolToInt(muted)
+	for _, jid := range wc.jidAndAliases(chatJIDStr) {
+		if _, err := wc.appDB.Exec(`UPDATE chats SET muted = ? WHERE jid = ?`, val, jid); err != nil {
+			return err
+		}
+	}
+	if muted {
+		wc.mu.RLock()
+		cb := wc.onMarkRead
+		wc.mu.RUnlock()
+		if cb != nil {
+			cb(chatJIDStr, wc.TotalUnreadCount())
+		}
+	}
+	wc.emitChatsUpdated()
+	return nil
+}
+
+func (wc *WAClient) SetChatArchived(chatJIDStr string, archived bool) error {
+	if chatJIDStr == "" {
+		return errors.New("nieprawidłowy JID")
+	}
+	val := boolToInt(archived)
+	for _, jid := range wc.jidAndAliases(chatJIDStr) {
+		if _, err := wc.appDB.Exec(`UPDATE chats SET archived = ? WHERE jid = ?`, val, jid); err != nil {
+			return err
+		}
+	}
+	if archived {
+		wc.mu.RLock()
+		cb := wc.onMarkRead
+		wc.mu.RUnlock()
+		if cb != nil {
+			cb(chatJIDStr, wc.TotalUnreadCount())
+		}
+	}
+	wc.emitChatsUpdated()
+	return nil
+}
+
+func (wc *WAClient) SetChatPinned(chatJIDStr string, pinned bool) error {
+	if chatJIDStr == "" {
+		return errors.New("nieprawidłowy JID")
+	}
+	val := boolToInt(pinned)
+	for _, jid := range wc.jidAndAliases(chatJIDStr) {
+		if _, err := wc.appDB.Exec(`UPDATE chats SET pinned = ? WHERE jid = ?`, val, jid); err != nil {
+			return err
+		}
+	}
+	wc.emitChatsUpdated()
+	return nil
+}
+
+func (wc *WAClient) DeleteChat(chatJIDStr string) error {
+	if chatJIDStr == "" {
+		return errors.New("nieprawidłowy JID")
+	}
+	targets := wc.jidAndAliases(chatJIDStr)
+
+	var cleanMediaPrefix string
+	if wc.mediaMgr != nil && wc.mediaMgr.mediaDir != "" {
+		cleanMediaPrefix = filepath.Clean(wc.mediaMgr.mediaDir) + string(os.PathSeparator)
+	}
+
+	for _, jid := range targets {
+		// Safely remove cached media files strictly inside mediaDir
+		if cleanMediaPrefix != "" {
+			rows, err := wc.appDB.Query(`SELECT local_path FROM messages WHERE chat_jid = ? AND local_path != ''`, jid)
+			if err == nil {
+				var paths []string
+				for rows.Next() {
+					var lp string
+					if rows.Scan(&lp) == nil && lp != "" {
+						paths = append(paths, lp)
+					}
+				}
+				rows.Close()
+				for _, lp := range paths {
+					cleanLP := filepath.Clean(lp)
+					if strings.HasPrefix(cleanLP, cleanMediaPrefix) {
+						_ = os.Remove(cleanLP)
+					}
+				}
+			}
+		}
+
+		_, _ = wc.appDB.Exec(`DELETE FROM message_reactions WHERE chat_jid = ? OR message_id IN (SELECT id FROM messages WHERE chat_jid = ?)`, jid, jid)
+		_, _ = wc.appDB.Exec(`DELETE FROM messages WHERE chat_jid = ?`, jid)
+		_, _ = wc.appDB.Exec(`DELETE FROM chats WHERE jid = ?`, jid)
+	}
+
+	wc.mu.RLock()
+	onRead := wc.onMarkRead
+	onDel := wc.onChatDeleted
+	wc.mu.RUnlock()
+	if onRead != nil {
+		onRead(chatJIDStr, wc.TotalUnreadCount())
+	}
+	if onDel != nil {
+		for _, jid := range targets {
+			onDel(jid)
+		}
+	}
+	wc.emitChatsUpdated()
+	return nil
 }
