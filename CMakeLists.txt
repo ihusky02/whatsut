@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(whatsut VERSION 0.1.6 LANGUAGES CXX)
+project(whatsut VERSION 0.1.7 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,8 @@ add_executable(whatsut
     ui/main.cpp
     ui/ipc_bridge.h
     ui/ipc_bridge.cpp
+    ui/translation_manager.h
+    ui/translation_manager.cpp
     qml.qrc
 )
 
@@ -57,5 +59,6 @@ install(FILES whatsut.apparmor DESTINATION .)
 install(FILES whatsut.desktop DESTINATION .)
 install(FILES assets/logo.svg DESTINATION assets)
 install(DIRECTORY qml/ DESTINATION qml)
+install(DIRECTORY i18n/ DESTINATION i18n)
 install(FILES push/push.json push/push-apparmor.json DESTINATION push)
 install(TARGETS push-helper RUNTIME DESTINATION push)

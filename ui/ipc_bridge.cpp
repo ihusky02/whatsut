@@ -213,6 +213,8 @@ void IpcBridge::handleJsonLine(const QByteArray &line)
             emit callStateChanged(params);
         } else if (method == QStringLiteral("chat_deleted")) {
             emit chatDeleted(params.value(QStringLiteral("jid")).toString());
+        } else if (method == QStringLiteral("history_sync_status")) {
+            emit historySyncStatusChanged(params);
         }
         return;
     }

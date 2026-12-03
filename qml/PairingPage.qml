@@ -13,11 +13,11 @@ Page {
 
     header: PageHeader {
         id: header
-        title: i18n.tr("WhatsUT — Parowanie")
+        title: root.tr("WhatsUT — Parowanie")
         trailingActionBar.actions: [
             Action {
                 iconName: "settings"
-                text: i18n.tr("Ustawienia")
+                text: root.tr("Ustawienia")
                 onTriggered: pageStack.push(Qt.resolvedUrl("SettingsPage.qml"))
             }
         ]
@@ -45,7 +45,7 @@ Page {
         }
         onPairingError: {
             pairingPage.busy = false
-            pairingPage.errorText = i18n.tr("Błąd parowania: ") + message
+            pairingPage.errorText = root.tr("Błąd parowania: ") + message
         }
     }
 
@@ -119,7 +119,7 @@ Page {
             Label {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: i18n.tr("Połącz jako urządzenie towarzyszące")
+                text: root.tr("Połącz jako urządzenie towarzyszące")
                 textSize: Label.Large
                 font.bold: true
                 wrapMode: Text.WordWrap
@@ -128,7 +128,7 @@ Page {
             Label {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: i18n.tr("Wpisz swój numer telefonu w formacie międzynarodowym bez znaku plus (np. 48500123456), aby wygenerować 8-znakowy kod parowania — bez skanowania kodu QR.")
+                text: root.tr("Wpisz swój numer telefonu w formacie międzynarodowym bez znaku plus (np. 48500123456), aby wygenerować 8-znakowy kod parowania — bez skanowania kodu QR.")
                 wrapMode: Text.WordWrap
                 color: theme.palette.normal.backgroundSecondaryText
             }
@@ -136,7 +136,7 @@ Page {
             TextField {
                 id: phoneInput
                 width: parent.width
-                placeholderText: i18n.tr("np. 48500123456")
+                placeholderText: root.tr("np. 48500123456")
                 inputMethodHints: Qt.ImhDigitsOnly
                 enabled: !pairingPage.busy && WhatsutBridge.daemonConnected
                 onAccepted: requestCodeBtn.clicked()
@@ -149,7 +149,7 @@ Page {
                 id: requestCodeBtn
                 width: parent.width
                 color: root.waPrimary
-                text: pairingPage.busy ? i18n.tr("Generowanie kodu...") : i18n.tr("Wygeneruj 8-znakowy kod")
+                text: pairingPage.busy ? root.tr("Generowanie kodu...") : root.tr("Wygeneruj 8-znakowy kod")
                 enabled: !pairingPage.busy && WhatsutBridge.daemonConnected && phoneInput.text.trim().length >= 7
                 onClicked: {
                     pairingPage.busy = true
@@ -198,7 +198,7 @@ Page {
                     Label {
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
-                        text: i18n.tr("Twój kod parowania:")
+                        text: root.tr("Twój kod parowania:")
                         fontSize: "small"
                         color: root.waPrimary
                     }
@@ -216,7 +216,7 @@ Page {
                     Button {
                         width: parent.width
                         color: root.waAccent
-                        text: pairingPage.copied ? i18n.tr("Skopiowano do schowka ✓") : i18n.tr("Kopiuj do schowka")
+                        text: pairingPage.copied ? root.tr("Skopiowano do schowka ✓") : root.tr("Kopiuj do schowka")
                         onClicked: {
                             WhatsutBridge.copyToClipboard(pairingPage.pairingCode)
                             pairingPage.copied = true
@@ -229,7 +229,7 @@ Page {
                         wrapMode: Text.WordWrap
                         fontSize: "small"
                         color: "#333333"
-                        text: i18n.tr("W głównej aplikacji WhatsApp (na komputerze lub w Waydroid) otwórz: Połączone urządzenia → Połącz urządzenie → Połącz za pomocą numeru telefonu i wpisz powyższy kod.\n\nWażne (Waydroid na tym samym telefonie): po wpisaniu kodu od razu przełącz się z powrotem na WhatsUT (lub wcześniej włącz „Prevent app suspension” w UT Tweak Tool), aby system nie uśpił WhatsUT podczas wymiany kluczy!")
+                        text: root.tr("W głównej aplikacji WhatsApp (na komputerze lub w Waydroid) otwórz: Połączone urządzenia → Połącz urządzenie → Połącz za pomocą numeru telefonu i wpisz powyższy kod.\n\nWażne (Waydroid na tym samym telefonie): po wpisaniu kodu od razu przełącz się z powrotem na WhatsUT (lub wcześniej włącz „Prevent app suspension” w UT Tweak Tool), aby system nie uśpił WhatsUT podczas wymiany kluczy!")
                     }
                 }
             }
@@ -251,7 +251,7 @@ Page {
                     wrapMode: Text.WordWrap
                     fontSize: "small"
                     color: "#555555"
-                    text: i18n.tr("Nowy numer SIM? Jednorazowo aktywuj konto przez oficjalny WhatsApp.apk w Waydroid, sparuj WhatsUT kodem powyżej, a następnie możesz wyłączyć Waydroid.")
+                    text: root.tr("Nowy numer SIM? Jednorazowo aktywuj konto przez oficjalny WhatsApp.apk w Waydroid, sparuj WhatsUT kodem powyżej, a następnie możesz wyłączyć Waydroid.")
                 }
             }
         }

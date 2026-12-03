@@ -26,9 +26,9 @@ Page {
     }
 
     function singleLinePreview(text) {
-        if (!text) return i18n.tr("Brak wiadomości")
+        if (!text) return root.tr("Brak wiadomości")
         var flat = String(text).replace(/[\r\n]+/g, " ").trim()
-        return flat.length > 0 ? flat : i18n.tr("Brak wiadomości")
+        return flat.length > 0 ? flat : root.tr("Brak wiadomości")
     }
 
     function openChatActions(chatObj) {
@@ -66,17 +66,17 @@ Page {
         trailingActionBar.actions: [
             Action {
                 iconName: "settings"
-                text: i18n.tr("Ustawienia")
+                text: root.tr("Ustawienia")
                 onTriggered: pageStack.push(Qt.resolvedUrl("SettingsPage.qml"))
             },
             Action {
                 iconName: "add"
-                text: i18n.tr("Nowy czat")
+                text: root.tr("Nowy czat")
                 onTriggered: PopupUtils.open(newChatDialogComponent)
             },
             Action {
                 iconName: "reload"
-                text: i18n.tr("Synchronizuj kontakty i czaty")
+                text: root.tr("Synchronizuj kontakty i czaty")
                 onTriggered: {
                     WhatsutBridge.call("sync_contacts")
                     chatListPage.refreshChats()
@@ -172,7 +172,7 @@ Page {
             right: parent.right
             margins: units.gu(1)
         }
-        placeholderText: i18n.tr("Szukaj konwersacji...")
+        placeholderText: root.tr("Szukaj konwersacji...")
         onTextChanged: chatListPage.searchQuery = text.trim().toLowerCase()
         onAccepted: {
             searchField.focus = false
@@ -201,7 +201,7 @@ Page {
 
             ListItemLayout {
                 id: archiveEntryLayout
-                title.text: "📦 " + i18n.tr("Zarchiwizowane") + " (" + chatListPage.archivedCount + ")"
+                title.text: "📦 " + root.tr("Zarchiwizowane") + " (" + chatListPage.archivedCount + ")"
                 title.font.bold: true
 
                 Row {
@@ -247,9 +247,9 @@ Page {
 
             ListItemLayout {
                 id: archiveBackLayout
-                title.text: "← " + i18n.tr("Zarchiwizowane") + " (" + chatListPage.archivedCount + ")"
+                title.text: "← " + root.tr("Zarchiwizowane") + " (" + chatListPage.archivedCount + ")"
                 title.font.bold: true
-                subtitle.text: i18n.tr("Dotknij, aby wrócić do głównej listy")
+                subtitle.text: root.tr("Dotknij, aby wrócić do głównej listy")
                 subtitle.maximumLineCount: 1
                 subtitle.elide: Text.ElideRight
             }
@@ -302,7 +302,7 @@ Page {
                 actions: [
                     Action {
                         iconName: "delete"
-                        text: i18n.tr("Usuń")
+                        text: root.tr("Usuń")
                         onTriggered: chatListPage.confirmDeleteChat(model.jid, model.name)
                     }
                 ]
@@ -312,23 +312,23 @@ Page {
                 actions: [
                     Action {
                         iconName: model.pinned ? "non-starred" : "starred"
-                        text: model.pinned ? i18n.tr("Odepnij") : i18n.tr("Przypnij")
+                        text: model.pinned ? root.tr("Odepnij") : root.tr("Przypnij")
                         onTriggered: WhatsutBridge.call("pin_chat", { "jid": model.jid, "pinned": !model.pinned })
                     },
                     Action {
                         iconName: model.muted ? "audio-volume-high" : "audio-volume-muted"
-                        text: model.muted ? i18n.tr("Odcisz") : i18n.tr("Wycisz")
+                        text: model.muted ? root.tr("Odcisz") : root.tr("Wycisz")
                         onTriggered: WhatsutBridge.call("mute_chat", { "jid": model.jid, "muted": !model.muted })
                     },
                     Action {
                         iconName: model.archived ? "undo" : "save"
-                        text: model.archived ? i18n.tr("Przywróć") : i18n.tr("Archiwizuj")
+                        text: model.archived ? root.tr("Przywróć") : root.tr("Archiwizuj")
                         onTriggered: WhatsutBridge.call("archive_chat", { "jid": model.jid, "archived": !model.archived })
                     },
                     Action {
                         visible: model.unread_count > 0
                         iconName: "tick"
-                        text: i18n.tr("Przeczytane")
+                        text: root.tr("Przeczytane")
                         onTriggered: WhatsutBridge.call("mark_read", { "jid": model.jid })
                     }
                 ]
@@ -410,7 +410,7 @@ Page {
                             Label {
                                 id: archTagLbl
                                 anchors.centerIn: parent
-                                text: i18n.tr("Archiwum")
+                                text: root.tr("Archiwum")
                                 color: "#FFFFFF"
                                 fontSize: "xx-small"
                             }
@@ -446,7 +446,7 @@ Page {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.WordWrap
         color: theme.palette.normal.backgroundSecondaryText
-        text: i18n.tr("Brak konwersacji.\nDotknij '+' w prawym górnym rogu, aby rozpocząć nowy czat lub poczekaj na synchronizację wiadomości.")
+        text: root.tr("Brak konwersacji.\nDotknij '+' w prawym górnym rogu, aby rozpocząć nowy czat lub poczekaj na synchronizację wiadomości.")
     }
 
     Component {
@@ -457,8 +457,8 @@ Page {
 
             Button {
                 text: (chatListPage.actionTargetChat && chatListPage.actionTargetChat.pinned)
-                    ? "📌 " + i18n.tr("Odepnij konwersację")
-                    : "📌 " + i18n.tr("Przypnij na górze")
+                    ? "📌 " + root.tr("Odepnij konwersację")
+                    : "📌 " + root.tr("Przypnij na górze")
                 onClicked: {
                     if (chatListPage.actionTargetChat) {
                         WhatsutBridge.call("pin_chat", {
@@ -472,8 +472,8 @@ Page {
 
             Button {
                 text: (chatListPage.actionTargetChat && chatListPage.actionTargetChat.muted)
-                    ? "🔔 " + i18n.tr("Odcisz powiadomienia")
-                    : "🔇 " + i18n.tr("Wycisz powiadomienia")
+                    ? "🔔 " + root.tr("Odcisz powiadomienia")
+                    : "🔇 " + root.tr("Wycisz powiadomienia")
                 onClicked: {
                     if (chatListPage.actionTargetChat) {
                         WhatsutBridge.call("mute_chat", {
@@ -487,8 +487,8 @@ Page {
 
             Button {
                 text: (chatListPage.actionTargetChat && chatListPage.actionTargetChat.archived)
-                    ? "📤 " + i18n.tr("Przywróć z archiwum")
-                    : "📦 " + i18n.tr("Archiwizuj")
+                    ? "📤 " + root.tr("Przywróć z archiwum")
+                    : "📦 " + root.tr("Archiwizuj")
                 onClicked: {
                     if (chatListPage.actionTargetChat) {
                         WhatsutBridge.call("archive_chat", {
@@ -502,7 +502,7 @@ Page {
 
             Button {
                 visible: chatListPage.actionTargetChat && chatListPage.actionTargetChat.unread_count > 0
-                text: "✓ " + i18n.tr("Oznacz jako przeczytane")
+                text: "✓ " + root.tr("Oznacz jako przeczytane")
                 onClicked: {
                     if (chatListPage.actionTargetChat) {
                         WhatsutBridge.call("mark_read", { "jid": chatListPage.actionTargetChat.jid })
@@ -513,7 +513,7 @@ Page {
 
             Button {
                 color: "#C62828"
-                text: "🗑 " + i18n.tr("Usuń konwersację")
+                text: "🗑 " + root.tr("Usuń konwersację")
                 onClicked: {
                     var target = chatListPage.actionTargetChat
                     PopupUtils.close(chatActionsDialog)
@@ -524,7 +524,7 @@ Page {
             }
 
             Button {
-                text: i18n.tr("Anuluj")
+                text: root.tr("Anuluj")
                 onClicked: PopupUtils.close(chatActionsDialog)
             }
         }
@@ -534,12 +534,12 @@ Page {
         id: deleteChatConfirmComponent
         Dialog {
             id: deleteChatDialog
-            title: i18n.tr("Usunąć konwersację?")
-            text: i18n.tr("Usunąć lokalną historię rozmowy „%1” (wiadomości, reakcje i pobrane załączniki)?").arg(chatListPage.deleteTargetName)
+            title: root.tr("Usunąć konwersację?")
+            text: root.tr("Usunąć lokalną historię rozmowy „%1” (wiadomości, reakcje i pobrane załączniki)?").arg(chatListPage.deleteTargetName)
 
             Button {
                 color: "#C62828"
-                text: i18n.tr("Usuń")
+                text: root.tr("Usuń")
                 onClicked: {
                     if (chatListPage.deleteTargetJid.length > 0) {
                         WhatsutBridge.call("delete_chat", { "jid": chatListPage.deleteTargetJid })
@@ -549,7 +549,7 @@ Page {
             }
 
             Button {
-                text: i18n.tr("Anuluj")
+                text: root.tr("Anuluj")
                 onClicked: PopupUtils.close(deleteChatDialog)
             }
         }
@@ -559,22 +559,22 @@ Page {
         id: newChatDialogComponent
         Dialog {
             id: newChatDialog
-            title: i18n.tr("Nowa konwersacja")
-            text: i18n.tr("Podaj numer telefonu w formacie międzynarodowym bez znaku plus:")
+            title: root.tr("Nowa konwersacja")
+            text: root.tr("Podaj numer telefonu w formacie międzynarodowym bez znaku plus:")
 
             TextField {
                 id: dlgPhone
-                placeholderText: i18n.tr("np. 48500123456")
+                placeholderText: root.tr("np. 48500123456")
                 inputMethodHints: Qt.ImhDigitsOnly
             }
 
             TextField {
                 id: dlgName
-                placeholderText: i18n.tr("Nazwa kontaktu (opcjonalnie)")
+                placeholderText: root.tr("Nazwa kontaktu (opcjonalnie)")
             }
 
             Button {
-                text: i18n.tr("Otwórz czat")
+                text: root.tr("Otwórz czat")
                 color: root.waPrimary
                 enabled: dlgPhone.text.trim().length >= 7
                 onClicked: {
@@ -587,7 +587,7 @@ Page {
             }
 
             Button {
-                text: i18n.tr("Anuluj")
+                text: root.tr("Anuluj")
                 onClicked: PopupUtils.close(newChatDialog)
             }
         }

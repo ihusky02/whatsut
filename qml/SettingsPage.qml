@@ -7,7 +7,11 @@ Page {
     objectName: "settingsPage"
 
     property int loadReqId: -1
+    property int historyStatusReqId: -1
+    property int wifiSyncReqId: -1
     property bool loaded: false
+
+    property bool languageExpanded: false
 
     property bool wifiImages: true
     property bool wifiAudio: true
@@ -24,7 +28,60 @@ Page {
     property bool uploadMobileVideo: false
     property bool uploadMobileDocuments: true
 
+    property bool syncHistoryOnWiFi: true
     property bool syncHistoryOnMobile: false
+
+    property bool historySyncRunning: false
+    property string historySyncPhase: "idle"
+    property int historyDeferredFlushed: 0
+    property int historyChatsRequested: 0
+    property int historyChatsTotal: 0
+    property int historyPendingDeferred: 0
+    property string historyErrorCode: ""
+
+    function applyHistorySyncStatus(st) {
+        if (!st) return
+        historySyncRunning = !!st.running
+        historySyncPhase = st.phase || "idle"
+        historyDeferredFlushed = st.deferred_flushed || 0
+        historyChatsRequested = st.chats_requested || 0
+        historyChatsTotal = st.chats_total || 0
+        historyPendingDeferred = st.pending_deferred || 0
+        historyErrorCode = st.error_code || ""
+    }
+
+    function historySyncStatusText() {
+        var _rev = WhatsutI18n.revision
+        if (historySyncRunning) {
+            if (historySyncPhase === "flushing") {
+                return root.tr("Przetwarzanie odłożonej historii przez Wi-Fi...")
+            }
+            if (historyChatsTotal > 0) {
+                return root.tr("Pobieranie historii rozmów przez Wi-Fi (%1/%2)...")
+                    .arg(historyChatsRequested)
+                    .arg(historyChatsTotal)
+            }
+            return root.tr("Synchronizowanie historii przez Wi-Fi...")
+        }
+        if (historySyncPhase === "error") {
+            if (historyErrorCode === "wifi_required") {
+                return root.tr("Synchronizacja historii wymaga połączenia z siecią Wi-Fi.")
+            }
+            return root.tr("Brak połączenia z serwerami WhatsApp.")
+        }
+        if (historySyncPhase === "done") {
+            return root.tr("Zsynchronizowano historię przez Wi-Fi (pakiety: %1, czaty: %2).")
+                .arg(historyDeferredFlushed)
+                .arg(historyChatsRequested)
+        }
+        if (WhatsutBridge.networkType !== "wifi") {
+            return root.tr("Podłącz się do sieci Wi-Fi, aby uruchomić pełną synchronizację historii.")
+        }
+        if (historyPendingDeferred > 0) {
+            return root.tr("Oczekujące pakiety historii do pobrania: %1").arg(historyPendingDeferred)
+        }
+        return ""
+    }
 
     function saveSettings() {
         if (!loaded) return
@@ -47,13 +104,15 @@ Page {
                 "video": uploadMobileVideo,
                 "documents": uploadMobileDocuments
             },
-            "sync_history_on_mobile": syncHistoryOnMobile
+            "sync_history_on_wifi": syncHistoryOnWiFi,
+            "sync_history_on_mobile": syncHistoryOnMobile,
+            "language": WhatsutI18n.language
         })
     }
 
     header: PageHeader {
         id: header
-        title: i18n.tr("Ustawienia sieci i multimediów")
+        title: root.tr("Ustawienia")
     }
 
     Connections {
@@ -79,14 +138,35 @@ Page {
                     uploadMobileVideo = !!result.allow_upload_mobile.video
                     uploadMobileDocuments = !!result.allow_upload_mobile.documents
                 }
+                syncHistoryOnWiFi = (result.sync_history_on_wifi === undefined) ? true : !!result.sync_history_on_wifi
                 syncHistoryOnMobile = !!result.sync_history_on_mobile
                 loaded = true
+            } else if (id === settingsPage.historyStatusReqId && result) {
+                settingsPage.historyStatusReqId = -1
+                settingsPage.applyHistorySyncStatus(result)
+            } else if (id === settingsPage.wifiSyncReqId && result) {
+                settingsPage.wifiSyncReqId = -1
+                settingsPage.applyHistorySyncStatus(result)
             }
         }
+        onRpcError: {
+            if (id === settingsPage.wifiSyncReqId) {
+                settingsPage.wifiSyncReqId = -1
+                settingsPage.historySyncRunning = false
+                settingsPage.historySyncPhase = "error"
+                if (message === "wifi_required") {
+                    settingsPage.historyErrorCode = "wifi_required"
+                } else {
+                    settingsPage.historyErrorCode = "not_connected"
+                }
+            }
+        }
+        onHistorySyncStatusChanged: settingsPage.applyHistorySyncStatus(status)
     }
 
     Component.onCompleted: {
         loadReqId = WhatsutBridge.call("get_settings")
+        historyStatusReqId = WhatsutBridge.call("get_history_sync_status")
     }
 
     Flickable {
@@ -108,8 +188,90 @@ Page {
                 height: netLayout.height + divider.height
                 ListItemLayout {
                     id: netLayout
-                    title.text: i18n.tr("Aktualne połączenie")
+                    title.text: root.tr("Aktualne połączenie")
                     subtitle.text: root.networkBadgeText()
+                }
+            }
+
+            // Section: Interface & Language Packs
+            ListItem {
+                height: units.gu(4.5)
+                color: "#EEEEEE"
+                Label {
+                    anchors { left: parent.left; leftMargin: units.gu(2); verticalCenter: parent.verticalCenter }
+                    text: root.tr("Interfejs")
+                    font.bold: true
+                    color: root.waPrimary
+                }
+            }
+
+            // Collapsible / Expandable "Język interfejsu" selector
+            ListItem {
+                id: languageHeaderItem
+                height: langHeaderLayout.height + divider.height
+                onClicked: settingsPage.languageExpanded = !settingsPage.languageExpanded
+
+                ListItemLayout {
+                    id: langHeaderLayout
+                    title.text: root.tr("Język interfejsu")
+                    subtitle.text: {
+                        var _rev = WhatsutI18n.revision
+                        var nativeName = WhatsutI18n.currentNativeName
+                        var locName = WhatsutI18n.currentLocalizedName
+                        if (locName && locName !== nativeName) {
+                            return locName + " (" + nativeName + ")"
+                        }
+                        return nativeName
+                    }
+
+                    Icon {
+                        SlotsLayout.position: SlotsLayout.Trailing
+                        width: units.gu(2.2)
+                        height: units.gu(2.2)
+                        name: settingsPage.languageExpanded ? "up" : "down"
+                        color: root.waPrimary
+                    }
+                }
+            }
+
+            Column {
+                id: languageDropdownCol
+                width: parent.width
+                visible: settingsPage.languageExpanded
+
+                Repeater {
+                    model: WhatsutI18n.availableLanguages
+
+                    ListItem {
+                        width: parent.width
+                        height: langOptionLayout.height + divider.height
+                        color: WhatsutI18n.language === modelData.code
+                            ? Qt.rgba(0.03, 0.37, 0.33, 0.10)
+                            : Qt.rgba(0, 0, 0, 0.02)
+
+                        onClicked: {
+                            WhatsutI18n.setLanguage(modelData.code)
+                            settingsPage.languageExpanded = false
+                            WhatsutBridge.call("update_settings", { "language": modelData.code })
+                        }
+
+                        ListItemLayout {
+                            id: langOptionLayout
+                            padding.leading: units.gu(3.5)
+                            title.text: modelData.localizedName
+                            title.font.bold: WhatsutI18n.language === modelData.code
+                            subtitle.text: modelData.nativeName + " • " + modelData.code.toUpperCase()
+
+                            Icon {
+                                SlotsLayout.position: SlotsLayout.Trailing
+                                visible: WhatsutI18n.language === modelData.code
+                                width: units.gu(2.2)
+                                height: units.gu(2.2)
+                                name: "tick"
+                                color: root.waPrimary
+                            }
+                        }
+                    }
                 }
             }
 
@@ -119,7 +281,7 @@ Page {
                 color: "#EEEEEE"
                 Label {
                     anchors { left: parent.left; leftMargin: units.gu(2); verticalCenter: parent.verticalCenter }
-                    text: i18n.tr("Automatyczne pobieranie (Wi-Fi)")
+                    text: root.tr("Automatyczne pobieranie (Wi-Fi)")
                     font.bold: true
                     color: root.waPrimary
                 }
@@ -127,7 +289,7 @@ Page {
 
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Zdjęcia")
+                    title.text: root.tr("Zdjęcia")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.wifiImages
@@ -137,7 +299,7 @@ Page {
             }
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Audio")
+                    title.text: root.tr("Audio")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.wifiAudio
@@ -147,7 +309,7 @@ Page {
             }
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Wideo")
+                    title.text: root.tr("Wideo")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.wifiVideo
@@ -157,7 +319,7 @@ Page {
             }
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Dokumenty")
+                    title.text: root.tr("Dokumenty")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.wifiDocuments
@@ -172,7 +334,7 @@ Page {
                 color: "#EEEEEE"
                 Label {
                     anchors { left: parent.left; leftMargin: units.gu(2); verticalCenter: parent.verticalCenter }
-                    text: i18n.tr("Automatyczne pobieranie (Dane komórkowe)")
+                    text: root.tr("Automatyczne pobieranie (Dane komórkowe)")
                     font.bold: true
                     color: root.waPrimary
                 }
@@ -180,7 +342,7 @@ Page {
 
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Zdjęcia")
+                    title.text: root.tr("Zdjęcia")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.mobileImages
@@ -190,7 +352,7 @@ Page {
             }
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Audio")
+                    title.text: root.tr("Audio")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.mobileAudio
@@ -200,7 +362,7 @@ Page {
             }
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Wideo")
+                    title.text: root.tr("Wideo")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.mobileVideo
@@ -210,7 +372,7 @@ Page {
             }
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Dokumenty")
+                    title.text: root.tr("Dokumenty")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.mobileDocuments
@@ -225,7 +387,7 @@ Page {
                 color: "#EEEEEE"
                 Label {
                     anchors { left: parent.left; leftMargin: units.gu(2); verticalCenter: parent.verticalCenter }
-                    text: i18n.tr("Wysyłanie przez dane komórkowe")
+                    text: root.tr("Wysyłanie przez dane komórkowe")
                     font.bold: true
                     color: root.waPrimary
                 }
@@ -233,7 +395,7 @@ Page {
 
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Zdjęcia")
+                    title.text: root.tr("Zdjęcia")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.uploadMobileImages
@@ -243,7 +405,7 @@ Page {
             }
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Audio")
+                    title.text: root.tr("Audio")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.uploadMobileAudio
@@ -253,8 +415,8 @@ Page {
             }
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Wideo")
-                    subtitle.text: i18n.tr("Gdy wyłączone, filmy czekają w kolejce na Wi-Fi")
+                    title.text: root.tr("Wideo")
+                    subtitle.text: root.tr("Gdy wyłączone, filmy czekają w kolejce na Wi-Fi")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.uploadMobileVideo
@@ -264,7 +426,7 @@ Page {
             }
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Dokumenty")
+                    title.text: root.tr("Dokumenty")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.uploadMobileDocuments
@@ -279,7 +441,7 @@ Page {
                 color: "#EEEEEE"
                 Label {
                     anchors { left: parent.left; leftMargin: units.gu(2); verticalCenter: parent.verticalCenter }
-                    text: i18n.tr("Synchronizacja historii")
+                    text: root.tr("Synchronizacja historii")
                     font.bold: true
                     color: root.waPrimary
                 }
@@ -287,12 +449,80 @@ Page {
 
             ListItem {
                 ListItemLayout {
-                    title.text: i18n.tr("Synchronizuj pełną historię na danych kom.")
-                    subtitle.text: i18n.tr("Wyłączone: pobiera tylko tekst z ostatnich 24h")
+                    title.text: root.tr("Synchronizuj pełną historię przez Wi-Fi")
+                    subtitle.text: root.tr("Automatycznie pobieraj pełną historię rozmów po połączeniu z Wi-Fi")
+                    Switch {
+                        SlotsLayout.position: SlotsLayout.Trailing
+                        checked: settingsPage.syncHistoryOnWiFi
+                        onCheckedChanged: { settingsPage.syncHistoryOnWiFi = checked; settingsPage.saveSettings() }
+                    }
+                }
+            }
+
+            ListItem {
+                ListItemLayout {
+                    title.text: root.tr("Synchronizuj pełną historię na danych kom.")
+                    subtitle.text: root.tr("Wyłączone: pobiera tylko tekst z ostatnich 24h")
                     Switch {
                         SlotsLayout.position: SlotsLayout.Trailing
                         checked: settingsPage.syncHistoryOnMobile
                         onCheckedChanged: { settingsPage.syncHistoryOnMobile = checked; settingsPage.saveSettings() }
+                    }
+                }
+            }
+
+            ListItem {
+                height: wifiSyncCol.height + units.gu(2.4)
+                Column {
+                    id: wifiSyncCol
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        verticalCenter: parent.verticalCenter
+                        margins: units.gu(2)
+                    }
+                    spacing: units.gu(1.0)
+
+                    Button {
+                        width: parent.width
+                        color: root.waPrimary
+                        iconName: "reload"
+                        text: settingsPage.historySyncRunning
+                            ? root.tr("Synchronizowanie historii przez Wi-Fi...")
+                            : root.tr("Synchronizuj historię przez Wi-Fi")
+                        enabled: WhatsutBridge.daemonConnected
+                            && WhatsutBridge.loggedIn
+                            && WhatsutBridge.waConnected
+                            && WhatsutBridge.networkType === "wifi"
+                            && !settingsPage.historySyncRunning
+                        onClicked: {
+                            settingsPage.historyErrorCode = ""
+                            settingsPage.wifiSyncReqId = WhatsutBridge.call("sync_history_wifi", { "count": 50 })
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: units.gu(1)
+                        visible: settingsPage.historySyncStatusText().length > 0
+
+                        ActivityIndicator {
+                            visible: settingsPage.historySyncRunning
+                            running: settingsPage.historySyncRunning
+                            width: units.gu(2.2)
+                            height: units.gu(2.2)
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+
+                        Label {
+                            width: settingsPage.historySyncRunning ? (parent.width - units.gu(3.2)) : parent.width
+                            wrapMode: Text.WordWrap
+                            fontSize: "small"
+                            color: settingsPage.historySyncPhase === "error"
+                                ? "#C62828"
+                                : (settingsPage.historySyncPhase === "done" ? "#2E7D32" : theme.palette.normal.backgroundSecondaryText)
+                            text: settingsPage.historySyncStatusText()
+                        }
                     }
                 }
             }
@@ -303,7 +533,7 @@ Page {
                 color: "#EEEEEE"
                 Label {
                     anchors { left: parent.left; leftMargin: units.gu(2); verticalCenter: parent.verticalCenter }
-                    text: i18n.tr("Praca w tle i powiadomienia")
+                    text: root.tr("Praca w tle i powiadomienia")
                     font.bold: true
                     color: root.waPrimary
                 }
@@ -326,13 +556,13 @@ Page {
                         wrapMode: Text.WordWrap
                         fontSize: "small"
                         color: theme.palette.normal.backgroundSecondaryText
-                        text: i18n.tr("Ubuntu Touch domyślnie usypia aplikacje w tle. Aby odbierać powiadomienia bez ręcznej konfiguracji terminala, włącz „Prevent app suspension” dla WhatsUT w aplikacji UT Tweak Tool (z OpenStore).")
+                        text: root.tr("Ubuntu Touch domyślnie usypia aplikacje w tle. Aby odbierać powiadomienia bez ręcznej konfiguracji terminala, włącz „Prevent app suspension” dla WhatsUT w aplikacji UT Tweak Tool (z OpenStore).")
                     }
 
                     Button {
                         width: parent.width
                         color: root.waPrimary
-                        text: i18n.tr("Testuj powiadomienie (dźwięk + znacznik)")
+                        text: root.tr("Testuj powiadomienie (dźwięk + znacznik)")
                         onClicked: WhatsutBridge.call("test_notification")
                     }
 
@@ -340,7 +570,7 @@ Page {
                         id: copySystemdBtn
                         width: parent.width
                         property bool copiedCmd: false
-                        text: copiedCmd ? i18n.tr("Skopiowano komendę usługi w tle ✓") : i18n.tr("Kopiuj komendę usługi w tle (opcjonalnie)")
+                        text: copiedCmd ? root.tr("Skopiowano komendę usługi w tle ✓") : root.tr("Kopiuj komendę usługi w tle (opcjonalnie)")
                         onClicked: {
                             var cmd = "APP_DIR=$(readlink -f $(click info whatsut.stanislawtlolka.whatsut | sed -n 's/.*\"_directory\": \"\\([^\"]*\\)\".*/\\1/p')); mkdir -p ~/.config/systemd/user && printf '[Unit]\\nDescription=WhatsUT Background Daemon\\nAfter=network.target\\n\\n[Service]\\nExecStart=%s/bin/whatsut-daemon\\nRestart=always\\nRestartSec=3\\n\\n[Install]\\nWantedBy=default.target\\n' \"$(dirname \"$APP_DIR\")/current\" > ~/.config/systemd/user/whatsut-daemon.service && systemctl --user daemon-reload && systemctl --user enable --now whatsut-daemon.service"
                             WhatsutBridge.copyToClipboard(cmd)
@@ -356,7 +586,7 @@ Page {
                 color: "#EEEEEE"
                 Label {
                     anchors { left: parent.left; leftMargin: units.gu(2); verticalCenter: parent.verticalCenter }
-                    text: i18n.tr("Konto")
+                    text: root.tr("Konto")
                     font.bold: true
                     color: root.waPrimary
                 }
@@ -365,7 +595,7 @@ Page {
             ListItem {
                 visible: WhatsutBridge.loggedIn
                 ListItemLayout {
-                    title.text: i18n.tr("Zalogowane konto")
+                    title.text: root.tr("Zalogowane konto")
                     subtitle.text: WhatsutBridge.ownJid || "-"
                 }
             }
@@ -383,7 +613,7 @@ Page {
                         margins: units.gu(2)
                     }
                     color: "#C62828"
-                    text: i18n.tr("Wyloguj urządzenie")
+                    text: root.tr("Wyloguj urządzenie")
                     onClicked: PopupUtils.open(logoutConfirmComponent)
                 }
             }
@@ -394,11 +624,11 @@ Page {
         id: logoutConfirmComponent
         Dialog {
             id: logoutDialog
-            title: i18n.tr("Wylogować WhatsUT?")
-            text: i18n.tr("Spowoduje to rozłączenie sesji urządzenia towarzyszącego. Aby ponownie korzystać z aplikacji, konieczne będzie sparowanie kodem.")
+            title: root.tr("Wylogować WhatsUT?")
+            text: root.tr("Spowoduje to rozłączenie sesji urządzenia towarzyszącego. Aby ponownie korzystać z aplikacji, konieczne będzie sparowanie kodem.")
 
             Button {
-                text: i18n.tr("Wyloguj")
+                text: root.tr("Wyloguj")
                 color: "#C62828"
                 onClicked: {
                     WhatsutBridge.call("logout")
@@ -406,7 +636,7 @@ Page {
                 }
             }
             Button {
-                text: i18n.tr("Anuluj")
+                text: root.tr("Anuluj")
                 onClicked: PopupUtils.close(logoutDialog)
             }
         }

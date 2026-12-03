@@ -47,15 +47,15 @@ Page {
         var hh = ("0" + d.getHours()).slice(-2)
         var mm = ("0" + d.getMinutes()).slice(-2)
         if (d.toDateString() === now.toDateString()) {
-            return i18n.tr("ostatnio aktywny dziś o ") + hh + ":" + mm
+            return root.tr("ostatnio aktywny dziś o %1").arg(hh + ":" + mm)
         }
         var yesterday = new Date(now.getTime() - 86400000)
         if (d.toDateString() === yesterday.toDateString()) {
-            return i18n.tr("ostatnio aktywny wczoraj o ") + hh + ":" + mm
+            return root.tr("ostatnio aktywny wczoraj o %1").arg(hh + ":" + mm)
         }
         var dd = ("0" + d.getDate()).slice(-2)
         var mo = ("0" + (d.getMonth() + 1)).slice(-2)
-        return i18n.tr("ostatnio aktywny ") + dd + "." + mo + " o " + hh + ":" + mm
+        return root.tr("ostatnio aktywny %1 o %2").arg(dd + "." + mo).arg(hh + ":" + mm)
     }
 
     function presenceSubtitleText() {
@@ -63,9 +63,9 @@ Page {
             return root.networkBadgeText()
         }
         if (!isGroupChat && contactPresenceKnown) {
-            if (contactChatState === "composing") return i18n.tr("pisze...")
-            if (contactChatState === "recording") return i18n.tr("nagrywa audio...")
-            if (contactOnline) return i18n.tr("aktywny teraz")
+            if (contactChatState === "composing") return root.tr("pisze...")
+            if (contactChatState === "recording") return root.tr("nagrywa audio...")
+            if (contactOnline) return root.tr("aktywny teraz")
             if (contactLastSeen > 0) return formatLastSeen(contactLastSeen)
         }
         return root.networkBadgeText()
@@ -127,7 +127,7 @@ Page {
     function requestOlderHistory() {
         if (!chatJid || !WhatsutBridge.daemonConnected) return
         messageLimit = Math.min(messageLimit + 100, 500)
-        historyHint = i18n.tr("Pobieranie starszych wiadomości z telefonu głównego...")
+        historyHint = root.tr("Pobieranie starszych wiadomości z telefonu głównego...")
         olderReqId = WhatsutBridge.call("request_older_history", {
             "jid": chatJid,
             "count": 50
@@ -221,10 +221,10 @@ Page {
     }
 
     function mediaTypeLabel(mt) {
-        if (mt === "image") return i18n.tr("Zdjęcie")
-        if (mt === "video") return i18n.tr("Wideo")
-        if (mt === "audio") return i18n.tr("Audio")
-        return i18n.tr("Dokument")
+        if (mt === "image") return root.tr("Zdjęcie")
+        if (mt === "video") return root.tr("Wideo")
+        if (mt === "audio") return root.tr("Audio")
+        return root.tr("Dokument")
     }
 
     function formatClock(unixSec) {
@@ -246,7 +246,7 @@ Page {
         trailingActionBar.actions: [
             Action {
                 iconName: "call-start"
-                text: i18n.tr("Połączenie audio WhatsUT")
+                text: root.tr("Połączenie audio WhatsUT")
                 visible: !chatViewPage.isGroupChat
                 enabled: WhatsutBridge.daemonConnected && WhatsutBridge.waConnected
                 onTriggered: {
@@ -260,7 +260,7 @@ Page {
             },
             Action {
                 iconName: "attachment"
-                text: i18n.tr("Wyślij plik")
+                text: root.tr("Wyślij plik")
                 onTriggered: {
                     Qt.inputMethod.hide()
                     PopupUtils.open(attachSheetComponent)
@@ -277,7 +277,7 @@ Page {
                 chatViewPage.mergeMessages(result, !chatViewPage.keepScrollOnReload)
             } else if (id === chatViewPage.olderReqId) {
                 chatViewPage.olderReqId = -1
-                chatViewPage.historyHint = i18n.tr("Wysłano żądanie do głównego urządzenia — wiadomości pojawią się za chwilę")
+                chatViewPage.historyHint = root.tr("Wysłano żądanie do głównego urządzenia — wiadomości pojawią się za chwilę")
             } else if (id === chatViewPage.presenceReqId) {
                 chatViewPage.presenceReqId = -1
                 chatViewPage.applyPresence(result)
@@ -392,7 +392,7 @@ Page {
 
                     Button {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: i18n.tr("Załaduj starsze wiadomości")
+                        text: root.tr("Załaduj starsze wiadomości")
                         color: root.waPrimary
                         onClicked: chatViewPage.requestOlderHistory()
                     }
@@ -522,19 +522,19 @@ Page {
                                                 var sz = WhatsutBridge.formatFileSize(model.file_size || 0)
                                                 var kind = chatViewPage.mediaTypeLabel(model.media_type)
                                                 if (model.media_status === "PENDING_DOWNLOAD") {
-                                                    return kind + " • " + sz + "\n" + i18n.tr("Dotknij, aby pobrać")
+                                                    return kind + " • " + sz + "\n" + root.tr("Dotknij, aby pobrać")
                                                 }
                                                 if (model.media_status === "DOWNLOADING") {
-                                                    return i18n.tr("Pobieranie...") + " (" + sz + ")"
+                                                    return root.tr("Pobieranie...") + " (" + sz + ")"
                                                 }
                                                 if (model.media_status === "WAITING_FOR_WIFI") {
-                                                    return i18n.tr("Oczekiwanie na Wi-Fi (dotknij, aby wysłać teraz)")
+                                                    return root.tr("Oczekiwanie na Wi-Fi (dotknij, aby wysłać teraz)")
                                                 }
                                                 if (model.media_status === "UPLOADING") {
-                                                    return i18n.tr("Wysyłanie...") + " (" + sz + ")"
+                                                    return root.tr("Wysyłanie...") + " (" + sz + ")"
                                                 }
                                                 if (model.media_status === "FAILED") {
-                                                    return i18n.tr("Błąd wysyłania — dotknij, aby ponowić")
+                                                    return root.tr("Błąd wysyłania — dotknij, aby ponowić")
                                                 }
                                                 return (model.file_name || kind) + " • " + sz
                                             }
@@ -677,7 +677,7 @@ Page {
                 id: msgInput
                 width: parent.width - units.gu(12.6)
                 height: parent.height
-                placeholderText: i18n.tr("Napisz wiadomość...")
+                placeholderText: root.tr("Napisz wiadomość...")
                 onAccepted: sendBtn.clicked()
             }
 
@@ -706,7 +706,7 @@ Page {
         id: reactionPickerComponent
         Dialog {
             id: reactionDialog
-            title: i18n.tr("Zareaguj na wiadomość")
+            title: root.tr("Zareaguj na wiadomość")
 
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -732,7 +732,7 @@ Page {
             }
 
             Button {
-                text: i18n.tr("Usuń moją reakcję")
+                text: root.tr("Usuń moją reakcję")
                 onClicked: {
                     WhatsutBridge.call("send_reaction", {
                         "jid": chatViewPage.chatJid,
@@ -744,7 +744,7 @@ Page {
             }
 
             Button {
-                text: i18n.tr("Anuluj")
+                text: root.tr("Anuluj")
                 onClicked: PopupUtils.close(reactionDialog)
             }
         }
@@ -755,38 +755,38 @@ Page {
         id: attachSheetComponent
         Dialog {
             id: attachDialog
-            title: i18n.tr("Wyślij załącznik (ContentHub)")
+            title: root.tr("Wyślij załącznik (ContentHub)")
 
             Button {
-                text: i18n.tr("📷 Zdjęcie")
+                text: root.tr("📷 Zdjęcie")
                 onClicked: {
                     PopupUtils.close(attachDialog)
                     chatViewPage.openContentPicker("image", ContentType.Pictures)
                 }
             }
             Button {
-                text: i18n.tr("🎥 Wideo")
+                text: root.tr("🎥 Wideo")
                 onClicked: {
                     PopupUtils.close(attachDialog)
                     chatViewPage.openContentPicker("video", ContentType.Videos)
                 }
             }
             Button {
-                text: i18n.tr("🎵 Audio")
+                text: root.tr("🎵 Audio")
                 onClicked: {
                     PopupUtils.close(attachDialog)
                     chatViewPage.openContentPicker("audio", ContentType.Music)
                 }
             }
             Button {
-                text: i18n.tr("📄 Dokument")
+                text: root.tr("📄 Dokument")
                 onClicked: {
                     PopupUtils.close(attachDialog)
                     chatViewPage.openContentPicker("document", ContentType.Documents)
                 }
             }
             Button {
-                text: i18n.tr("Anuluj")
+                text: root.tr("Anuluj")
                 onClicked: PopupUtils.close(attachDialog)
             }
         }

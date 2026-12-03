@@ -50,7 +50,9 @@ type Settings struct {
 	AutoDownloadWiFi    MediaTypeFlags `json:"auto_download_wifi"`
 	AutoDownloadMobile  MediaTypeFlags `json:"auto_download_mobile"`
 	AllowUploadMobile   MediaTypeFlags `json:"allow_upload_mobile"`
+	SyncHistoryOnWiFi   bool           `json:"sync_history_on_wifi"`
 	SyncHistoryOnMobile bool           `json:"sync_history_on_mobile"`
+	Language            string         `json:"language"`
 }
 
 func DefaultSettings() Settings {
@@ -73,7 +75,9 @@ func DefaultSettings() Settings {
 			Video:     false,
 			Documents: true,
 		},
+		SyncHistoryOnWiFi:   true,
 		SyncHistoryOnMobile: false,
+		Language:            "pl",
 	}
 }
 
@@ -158,6 +162,7 @@ func (mm *MediaManager) GetSettings() Settings {
 }
 
 func (mm *MediaManager) UpdateSettings(s Settings) error {
+	s.Language = NormalizeLanguage(s.Language)
 	mm.mu.Lock()
 	mm.settings = s
 	err := mm.saveSettingsLocked()
@@ -165,15 +170,20 @@ func (mm *MediaManager) UpdateSettings(s Settings) error {
 	return err
 }
 
+func (mm *MediaManager) CurrentLanguage() string {
+	return NormalizeLanguage(mm.GetSettings().Language)
+}
+
 func (mm *MediaManager) loadSettings() error {
 	data, err := os.ReadFile(mm.settingsPath)
 	if err != nil {
 		return err
 	}
-	var s Settings
+	s := DefaultSettings()
 	if err := json.Unmarshal(data, &s); err != nil {
 		return err
 	}
+	s.Language = NormalizeLanguage(s.Language)
 	mm.settings = s
 	return nil
 }
@@ -216,7 +226,7 @@ func (mm *MediaManager) ShouldAllowUploadNow(mediaType string) bool {
 func (mm *MediaManager) ShouldSyncFullHistory() bool {
 	s := mm.GetSettings()
 	if mm.netMon.IsWiFi() {
-		return true
+		return s.SyncHistoryOnWiFi
 	}
 	if mm.netMon.IsMobile() {
 		return s.SyncHistoryOnMobile
@@ -518,7 +528,7 @@ func (mm *MediaManager) performUploadAndSend(ctx context.Context, wc *WAClient, 
 		`UPDATE messages SET id = ?, media_status = ?, timestamp = ? WHERE id = ?`,
 		resp.ID, MediaStatusSent, ts, stored.ID,
 	)
-	_ = wc.UpdateChatSummary(stored.ChatJID, "", mediaPreviewLabel(stored.MediaType, stored.Text), ts, false)
+	_ = wc.UpdateChatSummary(stored.ChatJID, "", mediaPreviewLabel(mm.CurrentLanguage(), stored.MediaType, stored.Text), ts, false)
 	wc.emitChatsUpdated()
 
 	updated, err := wc.GetMessageByID(resp.ID)
@@ -762,17 +772,17 @@ func extensionForMedia(mimeType, mediaType, fileName string) string {
 	}
 }
 
-func mediaPreviewLabel(mediaType, caption string) string {
+func mediaPreviewLabel(lang, mediaType, caption string) string {
 	prefix := ""
 	switch mediaType {
 	case "image":
-		prefix = "📷 Zdjęcie"
+		prefix = BackendText(lang, "media_image")
 	case "video":
-		prefix = "🎥 Wideo"
+		prefix = BackendText(lang, "media_video")
 	case "audio":
-		prefix = "🎵 Audio"
+		prefix = BackendText(lang, "media_audio")
 	case "document":
-		prefix = "📄 Dokument"
+		prefix = BackendText(lang, "media_document")
 	}
 	if caption != "" {
 		if prefix != "" {
