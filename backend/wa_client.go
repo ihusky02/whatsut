@@ -95,6 +95,17 @@ type DaemonStatus struct {
 	NetworkType NetworkType `json:"network_type"`
 }
 
+// HistorySyncStatus reports the state and progress of Wi-Fi history synchronization.
+type HistorySyncStatus struct {
+	Running         bool   `json:"running"`
+	Phase           string `json:"phase"`
+	DeferredFlushed int    `json:"deferred_flushed"`
+	ChatsRequested  int    `json:"chats_requested"`
+	ChatsTotal      int    `json:"chats_total"`
+	PendingDeferred int    `json:"pending_deferred"`
+	ErrorCode       string `json:"error_code,omitempty"`
+}
+
 type WAClient struct {
 	mu           sync.RWMutex
 	ctx          context.Context
@@ -111,6 +122,10 @@ type WAClient struct {
 
 	presenceMu  sync.RWMutex
 	presenceMap map[string]ContactPresence
+
+	historySyncMu       sync.Mutex
+	historySyncStatus   HistorySyncStatus
+	onHistorySyncStatus func(HistorySyncStatus)
 
 	onStatusChange   func(DaemonStatus)
 	onNewMessage     func(StoredMessage)
@@ -248,6 +263,12 @@ func (wc *WAClient) SetRealtimeCallbacks(
 func (wc *WAClient) SetChatDeletedCallback(onDeleted func(chatJID string)) {
 	wc.mu.Lock()
 	wc.onChatDeleted = onDeleted
+	wc.mu.Unlock()
+}
+
+func (wc *WAClient) SetHistorySyncStatusCallback(onStatus func(HistorySyncStatus)) {
+	wc.mu.Lock()
+	wc.onHistorySyncStatus = onStatus
 	wc.mu.Unlock()
 }
 
@@ -808,7 +829,7 @@ func (wc *WAClient) processIncomingMessage(evt *events.Message, isHistory bool, 
 
 	preview := text
 	if mediaMeta != nil {
-		preview = mediaPreviewLabel(mediaMeta.MediaType, text)
+		preview = mediaPreviewLabel(wc.mediaMgr.CurrentLanguage(), mediaMeta.MediaType, text)
 	}
 
 	wc.mu.RLock()
@@ -861,7 +882,7 @@ func (wc *WAClient) handleHistorySync(evt *events.HistorySync) {
 	fullAllowed := wc.mediaMgr.ShouldSyncFullHistory()
 	var affected []string
 	if !fullAllowed && syncType != "ON_DEMAND" {
-		log.Printf("[wa] HistorySync (%s) on mobile with sync_history_on_mobile=false: importing last 24h text only, deferring full batch until Wi-Fi", syncType)
+		log.Printf("[wa] HistorySync (%s) on %s with full history sync disabled: importing last 24h text only, deferring full batch", syncType, wc.netMon.CurrentType())
 		if raw, err := proto.Marshal(evt.Data); err == nil {
 			_, _ = wc.appDB.Exec(
 				`INSERT INTO deferred_history_sync (payload, created_at) VALUES (?, ?)`,
@@ -869,6 +890,7 @@ func (wc *WAClient) handleHistorySync(evt *events.HistorySync) {
 			)
 		}
 		affected = wc.importHistoryData(evt.Data, true)
+		wc.emitHistorySyncStatus(wc.GetHistorySyncStatus())
 	} else {
 		log.Printf("[wa] importing HistorySync (%s, %d conversations, %d pushnames)", syncType, len(evt.Data.GetConversations()), len(evt.Data.GetPushnames()))
 		affected = wc.importHistoryData(evt.Data, false)
@@ -879,13 +901,55 @@ func (wc *WAClient) handleHistorySync(evt *events.HistorySync) {
 	wc.emitHistorySynced(affected)
 }
 
-func (wc *WAClient) FlushDeferredHistorySync() {
-	if !wc.mediaMgr.ShouldSyncFullHistory() {
-		return
+func (wc *WAClient) PendingDeferredHistoryCount() int {
+	var count int
+	_ = wc.appDB.QueryRow(`SELECT COUNT(*) FROM deferred_history_sync`).Scan(&count)
+	return count
+}
+
+func (wc *WAClient) GetHistorySyncStatus() HistorySyncStatus {
+	wc.historySyncMu.Lock()
+	st := wc.historySyncStatus
+	wc.historySyncMu.Unlock()
+	if st.Phase == "" {
+		st.Phase = "idle"
+	}
+	st.PendingDeferred = wc.PendingDeferredHistoryCount()
+	return st
+}
+
+func (wc *WAClient) emitHistorySyncStatus(st HistorySyncStatus) {
+	wc.mu.RLock()
+	cb := wc.onHistorySyncStatus
+	wc.mu.RUnlock()
+	if cb != nil {
+		cb(st)
+	}
+}
+
+func (wc *WAClient) setHistorySyncStatus(st HistorySyncStatus) {
+	st.PendingDeferred = wc.PendingDeferredHistoryCount()
+	wc.historySyncMu.Lock()
+	wc.historySyncStatus = st
+	wc.historySyncMu.Unlock()
+	wc.emitHistorySyncStatus(st)
+}
+
+func (wc *WAClient) FlushDeferredHistorySync() int {
+	return wc.flushDeferredHistorySync(false)
+}
+
+func (wc *WAClient) flushDeferredHistorySync(forceWiFi bool) int {
+	if forceWiFi {
+		if !wc.netMon.IsWiFi() {
+			return 0
+		}
+	} else if !wc.mediaMgr.ShouldSyncFullHistory() {
+		return 0
 	}
 	rows, err := wc.appDB.Query(`SELECT id, payload FROM deferred_history_sync ORDER BY id ASC`)
 	if err != nil {
-		return
+		return 0
 	}
 	type item struct {
 		id      int64
@@ -901,10 +965,10 @@ func (wc *WAClient) FlushDeferredHistorySync() {
 	rows.Close()
 
 	if len(items) == 0 {
-		return
+		return 0
 	}
 
-	log.Printf("[wa] flushing %d deferred HistorySync batches on Wi-Fi", len(items))
+	log.Printf("[wa] flushing %d deferred HistorySync batches", len(items))
 	var affected []string
 	for _, it := range items {
 		var data waHistorySync.HistorySync
@@ -917,6 +981,160 @@ func (wc *WAClient) FlushDeferredHistorySync() {
 	go wc.SyncAllNames(wc.ctx)
 	wc.emitChatsUpdated()
 	wc.emitHistorySynced(affected)
+	wc.emitHistorySyncStatus(wc.GetHistorySyncStatus())
+	return len(items)
+}
+
+// SyncHistoryOverWiFi flushes deferred history batches and requests older chat history
+// from the primary device strictly over Wi-Fi.
+func (wc *WAClient) SyncHistoryOverWiFi(ctx context.Context, countPerChat int) (HistorySyncStatus, error) {
+	if wc.client == nil || !wc.client.IsConnected() {
+		st := HistorySyncStatus{
+			Running:         false,
+			Phase:           "error",
+			PendingDeferred: wc.PendingDeferredHistoryCount(),
+			ErrorCode:       "not_connected",
+		}
+		wc.setHistorySyncStatus(st)
+		return st, errors.New("not_connected")
+	}
+	if !wc.netMon.IsWiFi() {
+		st := HistorySyncStatus{
+			Running:         false,
+			Phase:           "error",
+			PendingDeferred: wc.PendingDeferredHistoryCount(),
+			ErrorCode:       "wifi_required",
+		}
+		wc.setHistorySyncStatus(st)
+		return st, errors.New("wifi_required")
+	}
+	if countPerChat <= 0 || countPerChat > 100 {
+		countPerChat = 50
+	}
+
+	wc.historySyncMu.Lock()
+	if wc.historySyncStatus.Running {
+		st := wc.historySyncStatus
+		st.PendingDeferred = wc.PendingDeferredHistoryCount()
+		wc.historySyncMu.Unlock()
+		return st, nil
+	}
+	initial := HistorySyncStatus{
+		Running:         true,
+		Phase:           "flushing",
+		PendingDeferred: wc.PendingDeferredHistoryCount(),
+	}
+	wc.historySyncStatus = initial
+	wc.historySyncMu.Unlock()
+	wc.emitHistorySyncStatus(initial)
+
+	go func() {
+		flushed := wc.flushDeferredHistorySync(true)
+
+		// Collect up to 25 most recent chats that have at least one synced base message
+		rows, err := wc.appDB.Query(`
+			SELECT c.jid
+			FROM chats c
+			WHERE EXISTS (
+				SELECT 1 FROM messages m
+				WHERE m.chat_jid = c.jid AND m.id NOT LIKE 'local-%'
+			)
+			ORDER BY c.pinned DESC, c.last_timestamp DESC
+			LIMIT 25`)
+		var chatJIDs []string
+		if err == nil {
+			for rows.Next() {
+				var jid string
+				if rows.Scan(&jid) == nil && jid != "" {
+					chatJIDs = append(chatJIDs, jid)
+				}
+			}
+			rows.Close()
+		}
+
+		wc.setHistorySyncStatus(HistorySyncStatus{
+			Running:         true,
+			Phase:           "requesting",
+			DeferredFlushed: flushed,
+			ChatsRequested:  0,
+			ChatsTotal:      len(chatJIDs),
+		})
+
+		requested := 0
+		for _, jid := range chatJIDs {
+			select {
+			case <-wc.ctx.Done():
+				wc.setHistorySyncStatus(HistorySyncStatus{
+					Running:         false,
+					Phase:           "done",
+					DeferredFlushed: flushed,
+					ChatsRequested:  requested,
+					ChatsTotal:      len(chatJIDs),
+				})
+				return
+			default:
+			}
+
+			if !wc.netMon.IsWiFi() {
+				wc.setHistorySyncStatus(HistorySyncStatus{
+					Running:         false,
+					Phase:           "error",
+					DeferredFlushed: flushed,
+					ChatsRequested:  requested,
+					ChatsTotal:      len(chatJIDs),
+					ErrorCode:       "wifi_required",
+				})
+				return
+			}
+			if wc.client == nil || !wc.client.IsConnected() {
+				wc.setHistorySyncStatus(HistorySyncStatus{
+					Running:         false,
+					Phase:           "error",
+					DeferredFlushed: flushed,
+					ChatsRequested:  requested,
+					ChatsTotal:      len(chatJIDs),
+					ErrorCode:       "not_connected",
+				})
+				return
+			}
+
+			reqCtx, cancel := context.WithTimeout(wc.ctx, 10*time.Second)
+			err := wc.RequestOlderHistory(reqCtx, jid, countPerChat)
+			cancel()
+			if err != nil {
+				log.Printf("[wa] Wi-Fi history sync skip %s: %v", jid, err)
+			} else {
+				requested++
+			}
+
+			wc.setHistorySyncStatus(HistorySyncStatus{
+				Running:         true,
+				Phase:           "requesting",
+				DeferredFlushed: flushed,
+				ChatsRequested:  requested,
+				ChatsTotal:      len(chatJIDs),
+			})
+
+			select {
+			case <-wc.ctx.Done():
+				return
+			case <-time.After(350 * time.Millisecond):
+			}
+		}
+
+		_ = wc.SyncAllNames(wc.ctx)
+		wc.emitChatsUpdated()
+		wc.setHistorySyncStatus(HistorySyncStatus{
+			Running:         false,
+			Phase:           "done",
+			DeferredFlushed: flushed,
+			ChatsRequested:  requested,
+			ChatsTotal:      len(chatJIDs),
+		})
+		log.Printf("[wa] Wi-Fi history sync completed (flushed=%d, requested=%d/%d)", flushed, requested, len(chatJIDs))
+	}()
+
+	return initial, nil
 }
 
 func (wc *WAClient) importHistoryData(data *waHistorySync.HistorySync, mobileRecentTextOnly bool) []string {
@@ -1409,7 +1627,8 @@ func (wc *WAClient) SendTestNotification() {
 		if count < 1 {
 			count = 1
 		}
-		onNotify("WhatsUT — Test powiadomień", "Powiadomienia dźwiękowe i znacznik ikony działają poprawnie.", "whatsut-test", count)
+		lang := wc.mediaMgr.CurrentLanguage()
+		onNotify(BackendText(lang, "test_notif_title"), BackendText(lang, "test_notif_body"), "whatsut-test", count)
 	}
 }
 
@@ -1997,7 +2216,7 @@ func (wc *WAClient) GetMessageReactionsSummary(msgID string) string {
 	return strings.Join(parts, " ")
 }
 
-func reactionTargetSnippet(m StoredMessage) string {
+func reactionTargetSnippet(lang string, m StoredMessage) string {
 	icon := ""
 	switch m.MediaType {
 	case "image":
@@ -2023,13 +2242,13 @@ func reactionTargetSnippet(m StoredMessage) string {
 	if icon != "" {
 		switch m.MediaType {
 		case "image":
-			return "📷 Zdjęcie"
+			return BackendText(lang, "media_image")
 		case "video":
-			return "🎥 Wideo"
+			return BackendText(lang, "media_video")
 		case "audio":
-			return "🎵 Audio"
+			return BackendText(lang, "media_audio")
 		default:
-			return "📄 Dokument"
+			return BackendText(lang, "media_document")
 		}
 	}
 	return ""
@@ -2058,13 +2277,14 @@ func (wc *WAClient) handleReactionMessage(evt *events.Message, react *waE2E.Reac
 		ts = time.Now().Unix()
 	}
 
+	lang := wc.mediaMgr.CurrentLanguage()
 	resolvedChatJID := chatJID
 	var targetSnippet string
 	if targetMsg, err := wc.GetMessageByID(targetID); err == nil {
 		if targetMsg.ChatJID != "" {
 			resolvedChatJID = targetMsg.ChatJID
 		}
-		targetSnippet = reactionTargetSnippet(targetMsg)
+		targetSnippet = reactionTargetSnippet(lang, targetMsg)
 	}
 
 	wc.upsertReactionDB(targetID, resolvedChatJID, senderJID, emoji, ts)
@@ -2101,9 +2321,9 @@ func (wc *WAClient) handleReactionMessage(evt *events.Message, react *waE2E.Reac
 		return
 	}
 
-	preview := fmt.Sprintf("Zareagował(a) %s na wiadomość", emoji)
+	preview := fmt.Sprintf(BackendText(lang, "reaction_msg"), emoji)
 	if targetSnippet != "" {
-		preview = fmt.Sprintf("Zareagował(a) %s na: %s", emoji, targetSnippet)
+		preview = fmt.Sprintf(BackendText(lang, "reaction_snippet"), emoji, targetSnippet)
 	}
 
 	isViewing := viewingFn != nil && (viewingFn(resolvedChatJID) || viewingFn(chatJID))

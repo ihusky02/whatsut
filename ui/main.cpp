@@ -5,6 +5,7 @@
 #include <QUrl>
 
 #include "ipc_bridge.h"
+#include "translation_manager.h"
 
 int main(int argc, char *argv[])
 {
@@ -13,11 +14,13 @@ int main(int argc, char *argv[])
     app.setOrganizationName(QStringLiteral("whatsut.stanislawtlolka.whatsut"));
 
     IpcBridge bridge;
+    TranslationManager translationManager;
 
     QQuickView view;
     view.setTitle(QStringLiteral("WhatsUT"));
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     view.rootContext()->setContextProperty(QStringLiteral("WhatsutBridge"), &bridge);
+    view.rootContext()->setContextProperty(QStringLiteral("WhatsutI18n"), &translationManager);
     view.setSource(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
 
     if (view.status() == QQuickView::Error) {

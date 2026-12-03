@@ -113,8 +113,8 @@ Item {
                 fontSize: "small"
                 color: "#80CBC4"
                 text: callOverlay.isNativeWa
-                    ? i18n.tr("Połączenie z oficjalnego WhatsApp")
-                    : i18n.tr("Połączenie audio WhatsUT • P2P E2EE")
+                    ? root.tr("Połączenie z oficjalnego WhatsApp")
+                    : root.tr("Połączenie audio WhatsUT • P2P E2EE")
             }
 
             Item {
@@ -162,9 +162,9 @@ Item {
                 font.bold: callOverlay.callState === "ACTIVE"
                 text: {
                     if (callOverlay.callState === "ACTIVE") {
-                        return callOverlay.formatElapsed(callOverlay.elapsedSeconds) + " • " + i18n.tr("Połączono")
+                        return callOverlay.formatElapsed(callOverlay.elapsedSeconds) + " • " + root.tr("Połączono")
                     }
-                    return callOverlay.statusText || i18n.tr("Łączenie...")
+                    return callOverlay.statusText || root.tr("Łączenie...")
                 }
             }
         }
@@ -185,7 +185,7 @@ Item {
                 height: units.gu(6.5)
                 color: "#25D366"
                 iconName: "call-start"
-                text: i18n.tr("Odbierz")
+                text: root.tr("Odbierz")
                 onClicked: WhatsutBridge.call("accept_audio_call")
             }
 
@@ -196,7 +196,7 @@ Item {
                 height: units.gu(6.5)
                 color: "#D32F2F"
                 iconName: "call-end"
-                text: i18n.tr("Odrzuć")
+                text: root.tr("Odrzuć")
                 onClicked: WhatsutBridge.call("reject_audio_call")
             }
 
@@ -206,7 +206,7 @@ Item {
                 width: units.gu(12)
                 height: units.gu(6.5)
                 color: "#455A64"
-                text: i18n.tr("Ukryj")
+                text: root.tr("Ukryj")
                 onClicked: WhatsutBridge.call("end_audio_call")
             }
 
@@ -220,7 +220,7 @@ Item {
                 height: units.gu(6.5)
                 color: callOverlay.muted ? "#EF6C00" : "#37474F"
                 iconName: callOverlay.muted ? "audio-volume-muted" : "audio-volume-high"
-                text: callOverlay.muted ? i18n.tr("Wyciszono") : i18n.tr("Wycisz")
+                text: callOverlay.muted ? root.tr("Wyciszono") : root.tr("Wycisz")
                 onClicked: WhatsutBridge.call("set_call_muted", { "muted": !callOverlay.muted })
             }
 
@@ -234,7 +234,7 @@ Item {
                 height: units.gu(6.5)
                 color: "#D32F2F"
                 iconName: "call-end"
-                text: i18n.tr("Zakończ")
+                text: root.tr("Zakończ")
                 onClicked: WhatsutBridge.call("end_audio_call")
             }
         }

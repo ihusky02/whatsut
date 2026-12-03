@@ -103,6 +103,10 @@ func main() {
 		ipcServer.Broadcast("chat_deleted", map[string]string{"jid": chatJID})
 	})
 
+	waClient.SetHistorySyncStatusCallback(func(st HistorySyncStatus) {
+		ipcServer.Broadcast("history_sync_status", st)
+	})
+
 	callMgr.SetCallbacks(
 		func(st CallStateSnapshot) {
 			ipcServer.Broadcast("call_state_changed", st)

@@ -39,6 +39,12 @@ MainView {
     property bool initialRouteDone: false
     property string activeChatJid: ""
 
+    function tr(key) {
+        // Touch revision so every QML binding re-evaluates live when the interface language changes
+        var _rev = WhatsutI18n.revision
+        return WhatsutI18n.tr(key)
+    }
+
     function pushAppStateToDaemon() {
         if (!WhatsutBridge.daemonConnected) return
         var isActive = (Qt.application.state === Qt.ApplicationActive)
@@ -67,17 +73,17 @@ MainView {
 
     function networkBadgeText() {
         if (!WhatsutBridge.daemonConnected) {
-            return i18n.tr("Łączenie z demonem...")
+            return root.tr("Łączenie z demonem...")
         }
         if (WhatsutBridge.networkType === "wifi") {
-            if (!WhatsutBridge.loggedIn) return i18n.tr("Wi-Fi • Gotowy do parowania")
-            return WhatsutBridge.waConnected ? i18n.tr("Wi-Fi • Połączono") : i18n.tr("Wi-Fi • Łączenie...")
+            if (!WhatsutBridge.loggedIn) return root.tr("Wi-Fi • Gotowy do parowania")
+            return WhatsutBridge.waConnected ? root.tr("Wi-Fi • Połączono") : root.tr("Wi-Fi • Łączenie...")
         }
         if (WhatsutBridge.networkType === "mobile") {
-            if (!WhatsutBridge.loggedIn) return i18n.tr("Dane kom. • Gotowy do parowania")
-            return WhatsutBridge.waConnected ? i18n.tr("Dane kom. • Połączono") : i18n.tr("Dane kom. • Łączenie...")
+            if (!WhatsutBridge.loggedIn) return root.tr("Dane kom. • Gotowy do parowania")
+            return WhatsutBridge.waConnected ? root.tr("Dane kom. • Połączono") : root.tr("Dane kom. • Łączenie...")
         }
-        return i18n.tr("Offline • Brak sieci")
+        return root.tr("Offline • Brak sieci")
     }
 
     function networkBadgeColor() {
@@ -116,6 +122,7 @@ MainView {
         onDaemonConnectedChanged: {
             if (WhatsutBridge.daemonConnected) {
                 root.pushAppStateToDaemon()
+                WhatsutBridge.call("update_settings", { "language": WhatsutI18n.language })
                 if (!initialRouteDone) {
                     routeByAuthState()
                 }

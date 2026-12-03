@@ -48,6 +48,7 @@ signals:
     void reactionUpdated(const QVariantMap &reaction);
     void callStateChanged(const QVariantMap &callState);
     void chatDeleted(const QString &jid);
+    void historySyncStatusChanged(const QVariantMap &status);
 
 private slots:
     void onSocketConnected();

@@ -187,6 +187,13 @@ func (s *IPCServer) handleConn(ctx context.Context, conn net.Conn) {
 			})
 		}
 	}
+	if hst := s.wa.GetHistorySyncStatus(); hst.Running || hst.PendingDeferred > 0 {
+		_ = client.sendJSON(rpcNotification{
+			JSONRPC: "2.0",
+			Method:  "history_sync_status",
+			Params:  hst,
+		})
+	}
 
 	scanner := bufio.NewScanner(conn)
 	// Allow larger JSON payloads (e.g. thumbnails / chat lists)
@@ -394,14 +401,29 @@ func (s *IPCServer) handleMethod(ctx context.Context, method string, rawParams j
 		return s.media.GetSettings(), nil
 
 	case "update_settings":
-		var st Settings
+		st := s.media.GetSettings()
 		if err := json.Unmarshal(rawParams, &st); err != nil {
 			return nil, err
 		}
 		if err := s.media.UpdateSettings(st); err != nil {
 			return nil, err
 		}
+		if s.media.ShouldSyncFullHistory() {
+			go s.wa.FlushDeferredHistorySync()
+		}
 		return s.media.GetSettings(), nil
+
+	case "sync_history_wifi":
+		var p struct {
+			Count int `json:"count"`
+		}
+		if len(rawParams) > 0 {
+			_ = json.Unmarshal(rawParams, &p)
+		}
+		return s.wa.SyncHistoryOverWiFi(ctx, p.Count)
+
+	case "get_history_sync_status":
+		return s.wa.GetHistorySyncStatus(), nil
 
 	case "sync_contacts":
 		if err := s.wa.SyncAllNames(ctx); err != nil {
